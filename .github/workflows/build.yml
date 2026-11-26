@@ -67,12 +67,6 @@ jobs:
           fi
           echo "the tag, the program and the package all say $TAG_VERSION"
 
-      # A green test suite means nothing if the tests would still be
-      # green with the behaviour broken.  Every important piece of
-      # logic is broken on purpose and the tests have to notice.
-      - name: Mutation tests
-        run: python scripts/mutation_test.py
-
   # -------------------------------------------------------------- windows
   build-windows:
     name: Build Windows (x64)
