@@ -431,11 +431,26 @@ class Daemon:
 
         try:
             while not self._stop.is_set():
-                self._tick()
+                self._run_once()
                 self._stop.wait(TICK_SECONDS)
         finally:
+            log.info("the daemon is stopping")
             self._server.stop()
             winapi.release_execution_state()
+
+    def _run_once(self) -> None:
+        """One round of work.
+
+        An error in a round must not take the daemon down: this program
+        is a windowed one without a console, so an exception that
+        escapes here ends the process without a word in the log.  The
+        machine is then left without the half that manages the power
+        plan, and nothing says why.
+        """
+        try:
+            self._tick()
+        except Exception:  # noqa: BLE001 - the daemon has to keep going
+            log.exception("the daemon could not do one round of work")
 
     def _ensure_agent_running(self) -> None:
         """Start the agent in the active user session if it's not running.

@@ -190,8 +190,58 @@ def test_the_updater_script_makes_the_result() -> None:
         version="v0.4.0",
         tasks=[("DeepSleepForWindows-Daemon", '"C:/DS/DeepSleepForWindows.exe" daemon')],
     )
-    assert "put_failed" in script
-    assert "move_failed" in script
+    # 换不动的那一条要能看出来：新文件放不进去时旧的要留着。
+    assert "replace_failed" in script
+    assert "the old one was kept" in script
+
+
+def test_the_updater_script_starts_the_task_again() -> None:
+    """A task that is ended and not started leaves no background half.
+
+    Ending a SYSTEM task works without administrator rights and starting
+    one does not, so a script that swallows the failure of ``/Run``
+    leaves the machine with no daemon and says nothing about it.
+    """
+    script = update.updater_script(
+        target="C:/DS/DeepSleepForWindows.exe",
+        source="C:/Temp/DeepSleepForWindows.exe",
+        work_directory="C:/Temp/work",
+        pid=1,
+        result_path="C:/ProgramData/DS/update-result.json",
+        version="v0.4.0",
+        tasks=[("DeepSleepForWindows-Daemon", '"C:/DS/DeepSleepForWindows.exe" daemon')],
+    )
+    assert "/End" in script
+    assert "/Run" in script
+    # 启动失败必须报出来，不能只是静默地继续。
+    assert "task_failed" in script
+    assert script.index("/Run") < script.index("task_failed")
+
+
+def test_the_updater_script_replaces_every_copy() -> None:
+    """The copy the tasks run is not always the one the user started.
+
+    Replacing only the file the user double clicked leaves the scheduled
+    tasks running the old version, and the next start copies the old
+    file back over the new one.
+    """
+    script = update.updater_script(
+        target="D:/Programs/DeepSleepForWindows.exe",
+        source="C:/Temp/new.exe",
+        work_directory="C:/Temp/work",
+        pid=1,
+        result_path="C:/result.json",
+        version="v0.4.0",
+        tasks=[("DeepSleepForWindows-Daemon", '"C:/app/DeepSleepForWindows.exe" daemon')],
+        extra_targets=["C:/Users/me/AppData/Local/DeepSleepForWindows/app/DeepSleepForWindows.exe"],
+        exe_name="DeepSleepForWindows.exe",
+    )
+    assert "D:/Programs/DeepSleepForWindows.exe" in script
+    assert "AppData/Local/DeepSleepForWindows/app/DeepSleepForWindows.exe" in script
+    # 换文件之前先把这个程序的进程结束掉，否则文件还被占着。
+    assert "taskkill" in script
+    # 换完之后把程序开回来。
+    assert "start \"\" \"%TARGET%\"" in script
 
 
 def test_the_updater_script_is_written_out(tmp_path: Path) -> None:

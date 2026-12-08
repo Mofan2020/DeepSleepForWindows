@@ -41,6 +41,10 @@ from pathlib import Path
 from typing import Any
 
 __all__ = [
+    "clear_intent",
+    "intent_path",
+    "read_intent",
+    "write_intent",
     "RELEASE_OWNER",
     "RELEASE_REPO",
     "ASSET_NAME",
@@ -142,6 +146,46 @@ def result_path() -> Path:
     return paths.app_dir() / "update-result.json"
 
 
+def intent_path() -> Path:
+    """The file that says the update was armed.
+
+    The window cannot see what the elevated helper printed - it is a
+    windowed program without a console - so the helper leaves a note
+    here and the window reads it when the helper is done.
+    """
+    from . import paths
+
+    return paths.app_dir() / "update-intent.json"
+
+
+def write_intent(armed: bool, message: str = "") -> None:
+    """Leave the note that says whether an update is on its way."""
+    target = intent_path()
+    payload = {"armed": bool(armed), "message": message, "at": int(_now())}
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    except OSError as exc:
+        log.warning("the update note could not be written: %s", exc)
+
+
+def read_intent() -> dict[str, Any]:
+    """The note the elevated helper left, if there is one."""
+    try:
+        data = json.loads(intent_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def clear_intent() -> None:
+    """Take the note away, so it is not read twice."""
+    try:
+        intent_path().unlink(missing_ok=True)
+    except OSError as exc:
+        log.debug("the update note could not be removed: %s", exc)
+
+
 def write_result(status: str, version: str, message: str = "") -> None:
     """Write what the update did, so the next start can tell the user."""
     target = result_path()
@@ -233,24 +277,35 @@ def updater_script(
     version: str,
     tasks: list[tuple[str, str]] | None = None,
     result_dir: str = "",
+    extra_targets: list[str] | None = None,
+    exe_name: str = "",
 ) -> str:
     """The script that replaces the program while it is running.
 
-    It is written to the temporary directory, because the directory
-    it replaces is the one it would disappear with.
+    It is written to the temporary directory, because the directory it
+    replaces is the one it would disappear with.
 
     The steps are the ones that make the replacement work on a machine
     that runs the program as a background service:
 
-    *   wait for the program to exit,
+    *   wait for the window to close,
+    *   end every process of the program, because the task runs it as
+        SYSTEM and a process can outlive the task that started it,
     *   stop the scheduled tasks, so that nothing holds the file open
         and nothing starts the old file again,
     *   move the old file aside instead of deleting it, so a failure
         can be undone,
-    *   put the new file in place, and move the old one back when that
-        fails,
+    *   put the new file in place - in every copy of it, not only the
+        one the user happened to start - and move the old one back when
+        that fails,
     *   point the scheduled tasks at the new file,
+    *   start the background service again, and say so when that fails,
     *   start the program again.
+
+    The script has to run **elevated**.  The tasks belong to SYSTEM:
+    ending one works without rights, starting one does not.  A script
+    that ends the task and cannot start it again leaves the machine
+    without a background half, and nothing in the program says so.
 
     The result is written to a file, because the program that would
     report it is the one that just died.
@@ -266,22 +321,32 @@ def updater_script(
         for name, command in pairs
     )
     first_task = pairs[0][0] if pairs else ""
+    extra = extra_targets or []
+    extra_lines = "\n".join(
+        f'call :replace "{path}"\nif errorlevel 1 goto replace_failed' for path in extra
+    )
+    # Killing the processes is only safe when the program is one file with
+    # its own name.  Run from source the process is python.exe, and killing
+    # that would take every other Python program on the machine with it.
+    kill_lines = (
+        f'taskkill /F /IM "{exe_name}" >nul 2>&1' if exe_name else "rem nothing to end"
+    )
     return f"""@echo off
 rem Written by DeepSleep For Windows: it replaces the program after the
 rem program has closed itself, and starts it again.
 setlocal EnableDelayedExpansion
 
 rem The working directory is removed at the end, so the script must
-rem not stand in it - a directory cannot be removed while something
-rem is inside it.
+rem not stand in it - a directory cannot be removed while something is
+rem inside it.
 cd /d "%TEMP%"
 
 set "TARGET={target}"
 set "SOURCE={source}"
-set "OLD=%TARGET%.old"
 set "RESULT={result_path}"
 set "RESULTDIR={result_dir}"
 set "VERSION={version}"
+set "FIRSTTASK={first_task}"
 
 rem The directory of the result may be gone - the program makes it when
 rem it starts, and this runs after the program closed.
@@ -290,56 +355,71 @@ if not exist "%RESULTDIR%" mkdir "%RESULTDIR%" >nul 2>&1
 rem The result of the last run must not be mistaken for this one.
 del /q "%RESULT%" >nul 2>&1
 
-rem Wait for the program to close.  Replacing a file that is being
+rem Wait for the window to close.  Replacing a file that is being
 rem run gives an unpredictable result.
 set /a WAIT=0
 :waitloop
+if "{pid}"=="0" goto waited
 tasklist /fi "PID eq {pid}" /nh 2>nul | find "{pid}" >nul
 if errorlevel 1 goto waited
 set /a WAIT+=1
-if !WAIT! GEQ 150 goto waited
+if !WAIT! GEQ 60 goto waited
 ping -n 2 127.0.0.1 >nul
 goto waitloop
 :waited
 
-rem Stop the tasks, so that nothing is holding the file open and
-rem nothing starts the old file while it is being replaced.
-schtasks /End /TN "{first_task}" >nul 2>&1
+rem Nothing may hold the program file open.  The task runs it as SYSTEM
+rem and a process can outlive the task that started it.
+{kill_lines}
 
-rem Move the old file aside rather than deleting it.  If the new file
-rem cannot be put in place, the old one goes back and the program is
-rem still there.
-del /q "%OLD%" >nul 2>&1
-move /y "%TARGET%" "%OLD%" >nul 2>&1
-if not exist "%OLD%" goto move_failed
+rem Stop the task, so that it does not start the old file again.
+schtasks /End /TN "%FIRSTTASK%" >nul 2>&1
 
-copy /y "%SOURCE%" "%TARGET%" >nul 2>&1
-if not exist "%TARGET%" goto put_failed
+call :replace "%TARGET%"
+if errorlevel 1 goto replace_failed
+{extra_lines}
 
-rem The new file is in place.  The tasks have to point at it, and the
-rem program has to start again.
+rem The tasks have to point at the new file, and the background half
+rem has to be running again: a task that was ended and not started
+rem leaves the machine without one.
 {change_lines}
-schtasks /Run /TN "{first_task}" >nul 2>&1
+schtasks /Run /TN "%FIRSTTASK%" >nul 2>&1
+if errorlevel 1 goto task_failed
 
-rem The result is written before the working directory is removed: the
-rem result has to survive, and the directory may hold the place the
-rem script itself runs from.
 call :write_result "success" "updated to %VERSION%"
-
-del /q "%OLD%" >nul 2>&1
+del /q "%TARGET%.old" >nul 2>&1
 rd /s /q "{work_directory}" >nul 2>&1
+start "" "%TARGET%"
 exit /b 0
 
-:put_failed
-rem The new file did not fit.  Put the old one back - a program that
-rem does not run is worse than one that is a version behind.
-move /y "%OLD%" "%TARGET%" >nul 2>&1
-call :write_result "failure" "the new version did not fit; the old one was put back"
+:replace_failed
+call :write_result "failure" "the new version could not be put in place; the old one was kept"
 exit /b 1
 
-:move_failed
-call :write_result "failure" "the old version could not be moved; administrator rights may be needed"
+:task_failed
+call :write_result "failure" "the program was updated, but the background service did not start"
 exit /b 1
+
+rem Put one copy of the program in place.  The old one is moved aside
+rem first, and put back when the new one does not fit.
+:replace
+set "DEST=%~1"
+if not exist "%SOURCE%" exit /b 1
+if not exist "%DEST%" (
+  copy /y "%SOURCE%" "%DEST%" >nul 2>&1
+  if exist "%DEST%" exit /b 0
+  exit /b 1
+)
+del /q "%DEST%.old" >nul 2>&1
+move /y "%DEST%" "%DEST%.old" >nul 2>&1
+if not exist "%DEST%.old" exit /b 1
+copy /y "%SOURCE%" "%DEST%" >nul 2>&1
+if not exist "%DEST>" (
+  move /y "%DEST%.old" "%DEST%" >nul 2>&1
+  exit /b 1
+)
+del /q "%DEST%.old" >nul 2>&1
+exit /b 0
 
 rem Write what the update did into the result file.  The message is
 rem written on its own line, because the braces of the JSON confuse
@@ -357,6 +437,8 @@ def write_updater_script(
     pid: int,
     version: str,
     tasks: list[tuple[str, str]] | None = None,
+    extra_targets: list[Path] | None = None,
+    exe_name: str = "",
 ) -> Path:
     """Write the updater script and return where it was written.
 
@@ -376,6 +458,8 @@ def write_updater_script(
             version=version,
             tasks=tasks,
             result_dir=str(result_path().parent),
+            extra_targets=[str(path) for path in (extra_targets or [])],
+            exe_name=exe_name,
         ),
         encoding="utf-8",
     )

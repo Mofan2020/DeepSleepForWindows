@@ -58,6 +58,15 @@ class UpdatePage(Page):
             self.state_text.configure(
                 text=f"{leftover.get('message', '')}（{leftover.get('status', '')}）"
             )
+            return
+        if result.get("close"):
+            # The replacement waits for this window to close.  Staying
+            # open would leave the script waiting for five minutes and
+            # then replacing a file that is still running.
+            self.state_text.configure(
+                text=result.get("message", "") + "　窗口会关闭，更新完会自己打开。"
+            )
+            self.app.after(1200, self.app.quit_app)
 
 
 class LogPage(Page):

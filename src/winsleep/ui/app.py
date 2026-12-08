@@ -83,6 +83,7 @@ class Shell(tk.Tk):
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self._start_polling()
         self._restore_page()
+        self.after(800, self._show_update_result)
 
     # -- the frame ---------------------------------------------------------
 
@@ -399,6 +400,23 @@ class Shell(tk.Tk):
                     log.exception("the page %s could not be refreshed", self._current)
             self._sync_hotkey()
         self.after(1000, self._drain)
+
+    def _show_update_result(self) -> None:
+        """Tell the user what the last update did.
+
+        The program that ran the update is the one that died, so the
+        result is left in a file.  The window that comes back up is the
+        one that says it.
+        """
+        try:
+            result = self.bridge.update_result()
+        except Exception:  # noqa: BLE001 - a missing note is not an error
+            return
+        if not result:
+            return
+        status = str(result.get("status") or "")
+        message = str(result.get("message") or "")
+        toast(self, message or status, "good" if status == "success" else "bad")
 
     def _update_footer(self) -> None:
         running = bool(self.state.get("daemon_running"))

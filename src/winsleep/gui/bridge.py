@@ -16,6 +16,7 @@ import ctypes
 import dataclasses
 import json
 import logging
+import os
 import socket
 import sys
 import time
@@ -927,15 +928,40 @@ class Bridge:
         the program cannot replace itself while it is running.  The
         script waits for this program to close, replaces the file,
         points the tasks at the new file and starts the program again.
+
+        The script has to run elevated: the tasks belong to SYSTEM, and
+        ending one of them works without rights while starting one does
+        not.  A script that ends the task and cannot start it leaves the
+        machine without a background half and says nothing about it.
         """
         from ..cli import _download_and_install_update
+        from ..core import update
+
+        pid = os.getpid()
+        if not _is_admin():
+            update.clear_intent()
+            result = _run_elevated_command(f"update --pid {pid}")
+            if not result.get("ok"):
+                return {
+                    "ok": False,
+                    "message": result.get("message", "提权进程没有跑起来"),
+                }
+            note = update.read_intent()
+            update.clear_intent()
+            armed = bool(note.get("armed"))
+            message = str(note.get("message") or "已经检查过了")
+            return {
+                "ok": armed,
+                "message": message,
+                "close": armed,
+            }
 
         try:
-            ok, message = _download_and_install_update()
+            ok, message = _download_and_install_update(window_pid=pid)
         except Exception as exc:  # noqa: BLE001 - the interface has to know
             log.warning("the update check failed: %s", exc)
             return {"ok": False, "message": f"检查失败：{exc}"}
-        return {"ok": ok, "message": message}
+        return {"ok": ok, "message": message, "close": ok}
 
     def update_result(self) -> dict[str, Any]:
         """What the last update did, so the interface can tell the user."""

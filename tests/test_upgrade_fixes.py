@@ -48,6 +48,19 @@ class TestTheVersionIsReported:
         assert answer["version"] == __version__
 
 
+class TestTheDaemonKeepsGoing:
+    def test_a_failing_round_does_not_take_the_daemon_down(self, monkeypatch) -> None:
+        daemon = daemon_mod.Daemon()
+
+        def boom() -> None:
+            raise RuntimeError("the power plan call went wrong")
+
+        monkeypatch.setattr(daemon, "_tick", boom)
+
+        # The error is logged, not raised: a round that fails must not
+        # end the background half of the program.
+        daemon._run_once()  # noqa: SLF001
+
 class TestWhenTheWindowMayNotWrite:
     def test_the_daemon_writes_the_settings_instead(self, tmp_path, monkeypatch) -> None:
         def refused(config, path):

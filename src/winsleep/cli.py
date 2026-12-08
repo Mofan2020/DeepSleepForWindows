@@ -20,9 +20,9 @@ import argparse
 import json
 import logging
 import logging.handlers
-import os
 import sys
 import time
+from pathlib import Path
 
 from .core import config as config_mod
 from .core import paths, winapi, winpower
@@ -551,12 +551,28 @@ def _cmd_update(_args: argparse.Namespace) -> int:
         print("this is a run from the source, so it cannot replace itself")
         return 1
 
-    ok, detail = _download_and_install_update()
+    ok, detail = _download_and_install_update(
+        window_pid=int(getattr(_args, "pid", 0) or 0)
+    )
     print(detail)
     return 0 if ok else 1
 
 
-def _download_and_install_update() -> tuple[bool, str]:
+def _download_and_install_update(window_pid: int = 0) -> tuple[bool, str]:
+    """Get a new version and put it in place.
+
+    The window cannot see what this printed - the elevated helper is a
+    windowed program without a console - so the outcome is left in a
+    file the window reads afterwards.
+    """
+    from .core import update
+
+    ok, message, armed = _prepare_update(window_pid)
+    update.write_intent(armed, message)
+    return ok, message
+
+
+def _prepare_update(window_pid: int = 0) -> tuple[bool, str, bool]:
     """Fetch the newest release and put it in place.
 
     The whole chain is here rather than in the update module, because
@@ -579,7 +595,7 @@ def _download_and_install_update() -> tuple[bool, str]:
         with urllib.request.urlopen(request, timeout=30) as reply:
             releases = json.loads(reply.read().decode("utf-8"))
     except Exception as exc:  # noqa: BLE001 - the reason has to show
-        return False, f"连不上 GitHub：{exc}"
+        return False, f"连不上 GitHub：{exc}", False
 
     candidates = [
         item
@@ -587,12 +603,12 @@ def _download_and_install_update() -> tuple[bool, str]:
         if not item.get("draft") and update.parse_version(item.get("tag_name", ""))
     ]
     if not candidates:
-        return False, "没有找到可用的发布版本"
+        return False, "没有找到可用的发布版本", False
 
     newest = max(candidates, key=lambda item: update.parse_version(item["tag_name"]))
     tag = newest["tag_name"]
     if not update.is_newer(tag):
-        return True, f"已经是最新版本（{tag}）"
+        return True, f"已经是最新版本（{tag}）", False
 
     asset = None
     for item in newest.get("assets", []):
@@ -600,7 +616,7 @@ def _download_and_install_update() -> tuple[bool, str]:
             asset = item
             break
     if asset is None:
-        return False, f"{tag} 里没有 {update.ASSET_NAME}"
+        return False, f"{tag} 里没有 {update.ASSET_NAME}", False
 
     work = update.work_directory()
     work.mkdir(parents=True, exist_ok=True)
@@ -617,12 +633,12 @@ def _download_and_install_update() -> tuple[bool, str]:
                         break
                     out.write(chunk)
     except Exception as exc:  # noqa: BLE001 - the reason has to show
-        return False, f"下载失败：{exc}"
+        return False, f"下载失败：{exc}", False
 
     try:
         source = update.extract_executable(archive, work / "new")
     except (OSError, ValueError, zipfile.BadZipFile) as exc:
-        return False, f"压缩包有问题：{exc}"
+        return False, f"压缩包有问题：{exc}", False
 
     target = update.executable_path()
     from .core import install
@@ -634,18 +650,35 @@ def _download_and_install_update() -> tuple[bool, str]:
         (install.AGENT_TASK, install.task_command("agent")),
         (install.TRAY_TASK, install.task_command("tray")),
     ]
+    # The program exists in more than one place: the file the user
+    # started, and the copy the scheduled tasks run.  Only the second
+    # one matters for the background half, and only the first one is
+    # the file the user sees.  Both have to be replaced, or the next
+    # start copies the old one back over the new one.
+    extra: list[Path] = []
+    exe_name = ""
+    if update.is_frozen():
+        from .core import bootstrap
+
+        installed = bootstrap.installed_exe()
+        exe_name = installed.name
+        if installed != target and installed.exists():
+            extra.append(installed)
+
     script = update.write_updater_script(
         target=target,
         source=source,
         work_directory=work,
-        pid=os.getpid(),
+        pid=window_pid,
         version=tag,
         tasks=tasks,
+        extra_targets=extra,
+        exe_name=exe_name,
     )
     if not update.start_updater(script):
-        return False, "更新程序没能启动"
+        return False, "更新程序没能启动", False
 
-    return True, f"正在更新到 {tag}，程序会自己重启"
+    return True, f"正在更新到 {tag}，窗口会关闭再打开", True
 
 
 def _cmd_doctor(_args: argparse.Namespace) -> int:
@@ -855,9 +888,16 @@ def build_parser() -> argparse.ArgumentParser:
         "doctor", help="check that everything is set up the way it should be"
     ).set_defaults(func=_cmd_doctor)
 
-    sub.add_parser(
+    update_parser = sub.add_parser(
         "update", help="check for a newer version and install it"
-    ).set_defaults(func=_cmd_update)
+    )
+    update_parser.add_argument(
+        "--pid",
+        type=int,
+        default=0,
+        help="the window that waits for the replacement (0: nobody waits)",
+    )
+    update_parser.set_defaults(func=_cmd_update)
 
     sleep = sub.add_parser("sleep", help="put the machine to sleep now")
     sleep.add_argument(
