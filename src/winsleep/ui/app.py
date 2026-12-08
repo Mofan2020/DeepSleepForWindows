@@ -24,16 +24,22 @@ from typing import Any
 
 from ..core import windowlink
 from ..version import DISPLAY_NAME
+from ..version import __version__ as VERSION
+from .dpi import make_dpi_aware, set_app_id
 from .kit import toast
 from .pages import PAGES, SIDEBAR
 from .startup import claim_window, close_window
-from .theme import COLORS, FONT, apply_ttk_style
+from .theme import COLORS, FONT, apply_ttk_style, init_scale, px
 
 log = logging.getLogger("winsleep.ui")
 
 WINDOW_SIZE = (1160, 800)
 MIN_SIZE = (980, 680)
 SIDEBAR_WIDTH = 224
+
+#: 任务栏上的身份。没有它，任务栏按 exe 路径分组并用窗口自己设的图标
+#: （Tk 默认那只羽毛）。
+APP_ID = "com.skyc8266.deepsleepforwindows"
 
 #: The message a thread gets when it is asked to stop.
 WM_QUIT = 0x0012
@@ -44,7 +50,12 @@ class Shell(tk.Tk):
     """The main window."""
 
     def __init__(self, bridge: Any) -> None:
+        # 必须在 Tk 之前：进程的 DPI 感知只能设置一次，窗口建好之后再设
+        # 就是空操作，200% 缩放下会一直是放大过的模糊画面。
+        make_dpi_aware()
+        set_app_id(APP_ID)
         super().__init__()
+        init_scale(self)
         self.bridge = bridge
         self.state: dict[str, Any] = {}
         self.service_status: dict[str, Any] = {}
@@ -63,8 +74,8 @@ class Shell(tk.Tk):
 
         self.title(DISPLAY_NAME)
         self.configure(bg=COLORS["bg"])
-        self.geometry(f"{WINDOW_SIZE[0]}x{WINDOW_SIZE[1]}")
-        self.minsize(*MIN_SIZE)
+        self._apply_icon()
+        self._place_window()
         FONT.bind(self)
         apply_ttk_style(self)
 
@@ -73,18 +84,81 @@ class Shell(tk.Tk):
         self._start_polling()
         self._restore_page()
 
+    # -- the frame ---------------------------------------------------------
+
+    def _apply_icon(self) -> bool:
+        """给窗口用程序自己的图标，而不是 Tk 那只羽毛。
+
+        ``iconbitmap(default=...)`` 一句管住主窗口和之后弹出的每个
+        Toplevel；``iconphoto`` 是给没有 .ico 的场合留的后路。两条都失败
+        也只是图标不对，不影响别的。
+        """
+        try:
+            from ..gui.app import _assets_dir
+
+            assets = _assets_dir()
+        except Exception as exc:  # noqa: BLE001 - 图标不值得失败
+            log.debug("the icon folder could not be found: %s", exc)
+            return False
+
+        ok = False
+        icon = assets / "icon.ico"
+        if icon.is_file():
+            try:
+                self.iconbitmap(default=str(icon))
+                ok = True
+            except tk.TclError as exc:
+                log.debug("the .ico could not be used: %s", exc)
+        image = assets / "icon.png"
+        if image.is_file():
+            try:
+                # 引用要留着：PhotoImage 被回收，图标就没了。
+                self._icon_image = tk.PhotoImage(file=str(image))
+                self.iconphoto(True, self._icon_image)
+                ok = True
+            except tk.TclError as exc:
+                log.debug("the .png could not be used: %s", exc)
+        if not ok:
+            log.warning("no window icon was found in %s", assets)
+        return ok
+
+    def _place_window(self) -> None:
+        """按屏幕缩放定窗口大小，并保证它装得下。
+
+        200% 缩放下一块 2560×1440 的屏幕只有 1280×720 的有效区域，直接
+        ``1160x800`` 会有一截跑到屏幕外面；按可用尺寸夹一下。
+        """
+        screen_w, screen_h = self.winfo_screenwidth(), self.winfo_screenheight()
+        width = min(px(WINDOW_SIZE[0]), int(screen_w * 0.94))
+        height = min(px(WINDOW_SIZE[1]), int(screen_h * 0.88))
+        left = max(0, (screen_w - width) // 2)
+        top = max(0, (screen_h - height) // 2 - px(20))
+        self.geometry(f"{width}x{height}+{left}+{top}")
+        self.minsize(
+            min(px(MIN_SIZE[0]), int(screen_w * 0.7)),
+            min(px(MIN_SIZE[1]), int(screen_h * 0.62)),
+        )
+        log.info(
+            "the window is %dx%d on a %dx%d screen (scale %.2f)",
+            width,
+            height,
+            screen_w,
+            screen_h,
+            px(100) / 100.0,
+        )
+
     # -- layout ------------------------------------------------------------
 
     def _build(self) -> None:
         self.grid_columnconfigure(1, weight=1)
         self.grid_rowconfigure(0, weight=1)
 
-        sidebar = tk.Frame(self, bg=COLORS["sidebar"], width=SIDEBAR_WIDTH)
+        sidebar = tk.Frame(self, bg=COLORS["sidebar"], width=px(SIDEBAR_WIDTH))
         sidebar.grid(row=0, column=0, sticky="nsw")
         sidebar.grid_propagate(False)
 
         brand = tk.Frame(sidebar, bg=COLORS["sidebar"])
-        brand.pack(fill="x", padx=18, pady=(20, 14))
+        brand.pack(fill="x", padx=px(18), pady=(px(20), px(14)))
         tk.Label(
             brand,
             text="DeepSleep",
@@ -103,7 +177,7 @@ class Shell(tk.Tk):
         ).pack(anchor="w")
 
         nav = tk.Frame(sidebar, bg=COLORS["sidebar"])
-        nav.pack(fill="both", expand=True, padx=10)
+        nav.pack(fill="both", expand=True, padx=px(10))
         for group, keys in SIDEBAR:
             tk.Label(
                 nav,
@@ -112,20 +186,20 @@ class Shell(tk.Tk):
                 fg=COLORS["faint"],
                 bg=COLORS["sidebar"],
                 anchor="w",
-            ).pack(fill="x", padx=8, pady=(12, 4))
+            ).pack(fill="x", padx=px(8), pady=(px(12), px(4)))
             for key in keys:
                 page_class = PAGES[key]
                 self._add_nav_item(nav, key, page_class.title)
 
         footer = tk.Frame(sidebar, bg=COLORS["sidebar"])
-        footer.pack(fill="x", padx=16, pady=14)
+        footer.pack(fill="x", padx=px(16), pady=px(14))
         dot_row = tk.Frame(footer, bg=COLORS["sidebar"])
         dot_row.pack(fill="x")
         self._dot = tk.Canvas(
-            dot_row, width=8, height=8, bg=COLORS["sidebar"], highlightthickness=0
+            dot_row, width=px(8), height=px(8), bg=COLORS["sidebar"], highlightthickness=0
         )
-        self._dot.pack(side="left", pady=2)
-        self._dot.create_oval(0, 0, 8, 8, fill=COLORS["faint"], outline="")
+        self._dot.pack(side="left", pady=px(2))
+        self._dot.create_oval(0, 0, px(8), px(8), fill=COLORS["faint"], outline="")
         self._footer_text = tk.Label(
             dot_row,
             text="后台服务",
@@ -134,15 +208,29 @@ class Shell(tk.Tk):
             bg=COLORS["sidebar"],
             anchor="w",
         )
-        self._footer_text.pack(side="left", padx=(8, 0))
-        tk.Label(
+        self._footer_text.pack(side="left", padx=(px(8), 0))
+        self._footer_hint = tk.Label(
             footer,
             text="关闭窗口后仍在通知区域运行",
             font=(FONT.family, 8),
             fg=COLORS["faint"],
             bg=COLORS["sidebar"],
             anchor="w",
-        ).pack(anchor="w", pady=(6, 0))
+            justify="left",
+            wraplength=px(184),
+        )
+        self._footer_hint.pack(anchor="w", pady=(px(6), 0))
+        # 只在后台服务没跑、或者跑的是另一个版本时才出现。
+        self._footer_action = tk.Label(
+            footer,
+            text="",
+            font=(FONT.family, 9, "bold"),
+            fg=COLORS["accent"],
+            bg=COLORS["sidebar"],
+            anchor="w",
+            cursor="hand2",
+        )
+        self._footer_action.bind("<Button-1>", lambda _event: self._fix_service())
 
         right = tk.Frame(self, bg=COLORS["bg"])
         right.grid(row=0, column=1, sticky="nsew")
@@ -150,7 +238,7 @@ class Shell(tk.Tk):
         right.grid_columnconfigure(0, weight=1)
 
         header = tk.Frame(right, bg=COLORS["bg"])
-        header.grid(row=0, column=0, sticky="ew", padx=26, pady=(22, 10))
+        header.grid(row=0, column=0, sticky="ew", padx=px(26), pady=(px(22), px(10)))
         self._title = tk.Label(
             header,
             text="",
@@ -168,15 +256,15 @@ class Shell(tk.Tk):
             bg=COLORS["bg"],
             anchor="w",
         )
-        self._subtitle.pack(anchor="w", pady=(4, 0))
+        self._subtitle.pack(anchor="w", pady=(px(4), 0))
 
         self._container = tk.Frame(right, bg=COLORS["bg"])
         self._container.grid(row=1, column=0, sticky="nsew")
 
     def _add_nav_item(self, parent: tk.Misc, key: str, title: str) -> None:
         row = tk.Frame(parent, bg=COLORS["sidebar"], cursor="hand2")
-        row.pack(fill="x", pady=1)
-        bar = tk.Frame(row, bg=COLORS["sidebar"], width=3)
+        row.pack(fill="x", pady=px(1))
+        bar = tk.Frame(row, bg=COLORS["sidebar"], width=px(3))
         bar.pack(side="left", fill="y")
         text = tk.Label(
             row,
@@ -185,8 +273,8 @@ class Shell(tk.Tk):
             fg=COLORS["sub"],
             bg=COLORS["sidebar"],
             anchor="w",
-            padx=12,
-            pady=7,
+            padx=px(12),
+            pady=px(7),
         )
         text.pack(side="left", fill="x", expand=True)
 
@@ -314,10 +402,57 @@ class Shell(tk.Tk):
 
     def _update_footer(self) -> None:
         running = bool(self.state.get("daemon_running"))
-        colour = COLORS["good"] if running else COLORS["warn"]
+        daemon_version = str(self.state.get("daemon_version") or "")
+        mismatch = bool(running and daemon_version and daemon_version != VERSION)
+
+        if not running:
+            colour = COLORS["warn"]
+            text = "后台服务 未运行"
+            hint = "电源计划、防睡眠、定时唤醒都不会生效"
+            action = "启动后台服务"
+        elif mismatch:
+            colour = COLORS["warn"]
+            text = f"后台服务停在 {daemon_version}"
+            hint = f"窗口是 {VERSION}，两半不是一个版本"
+            action = "重启后台服务"
+        else:
+            colour = COLORS["good"]
+            text = "后台服务 运行中"
+            hint = f"关闭窗口后仍在通知区域运行 · v{VERSION}"
+            action = ""
+
         self._dot.delete("all")
-        self._dot.create_oval(0, 0, 8, 8, fill=colour, outline="")
-        self._footer_text.configure(text="后台服务 运行中" if running else "后台服务 未运行")
+        self._dot.create_oval(0, 0, px(8), px(8), fill=colour, outline="")
+        self._footer_text.configure(text=text)
+        self._footer_hint.configure(text=hint, fg=COLORS["warn"] if not running or mismatch else COLORS["faint"])
+        if action:
+            self._footer_action.configure(text=action)
+            if not self._footer_action.winfo_ismapped():
+                self._footer_action.pack(anchor="w", pady=(px(4), 0))
+        else:
+            self._footer_action.pack_forget()
+
+    def _fix_service(self) -> None:
+        """启动或重启后台服务。
+
+        没跑就装一遍再启动（任务可能还没注册）；版本不一致就重启 ——
+        换掉了文件但正在跑的进程还是旧的，新页面问不到东西就是一片空白。
+        """
+        restart = str(self.state.get("daemon_version") or "") not in ("", VERSION)
+        action = self.bridge.restart_service if restart else self.bridge.install_service
+        self._footer_action.configure(text="正在处理…")
+
+        def done(result: Any) -> None:
+            result = result or {}
+            ok = bool(result.get("ok"))
+            toast(
+                self,
+                result.get("message") or ("已完成" if ok else "没能启动后台服务"),
+                "good" if ok else "bad",
+            )
+            self.refresh_now()
+
+        self.run_async(action, done)
 
     def refresh_now(self) -> None:
         """Ask for a fresh state instead of waiting for the next tick."""
@@ -611,11 +746,16 @@ def main() -> int:
     )
     from ..core import paths
 
-    handler = logging.FileHandler(paths.log_path(), encoding="utf-8")
-    handler.setFormatter(
-        logging.Formatter("%(asctime)s %(levelname)-7s %(name)s: %(message)s")
-    )
-    logging.getLogger().addHandler(handler)
+    # 日志文件可能只允许管理员写（它由提权或 SYSTEM 的那一半建下）。写不
+    # 进去只该少一份记录，不该让窗口开不出来。
+    try:
+        handler: logging.Handler = logging.FileHandler(paths.log_path(), encoding="utf-8")
+        handler.setFormatter(
+            logging.Formatter("%(asctime)s %(levelname)-7s %(name)s: %(message)s")
+        )
+        logging.getLogger().addHandler(handler)
+    except OSError as exc:
+        logging.getLogger("winsleep.ui").warning("the log file is not writable: %s", exc)
     return run()
 
 

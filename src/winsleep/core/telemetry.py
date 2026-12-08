@@ -186,12 +186,41 @@ _TELEMETRY_TASKS = [
     r"\Microsoft\Windows\Windows Error Reporting\QueueReporting",
 ]
 
+#: 表里写的是 ``dword``/``string``，``reg.exe`` 认的是 ``REG_DWORD``/``REG_SZ``。
+#: 直接把 ``dword`` 大写成 ``DWORD`` 给它，每一个值都会回「错误: 无效语法」，
+#: 而返回值看着像「调用失败」，很容易被当成权限问题。
+_REG_TYPES = {
+    "dword": "REG_DWORD",
+    "qword": "REG_QWORD",
+    "string": "REG_SZ",
+    "sz": "REG_SZ",
+    "expand": "REG_EXPAND_SZ",
+    "expand_sz": "REG_EXPAND_SZ",
+    "multi": "REG_MULTI_SZ",
+    "multi_sz": "REG_MULTI_SZ",
+    "binary": "REG_BINARY",
+    "none": "REG_NONE",
+}
+
+
+def reg_type_name(name: str) -> str:
+    """把 ``dword`` 这样的短写法换成 ``reg.exe`` 认的 ``REG_DWORD``。
+
+    已经是 ``REG_`` 开头的原样返回，大小写统一；认不出来的按字符串处理，
+    宁可写错类型也不要发出一个 ``reg.exe`` 会拒绝的命令。
+    """
+    text = str(name).strip().lower()
+    if text.startswith("reg_"):
+        return text.upper()
+    return _REG_TYPES.get(text, "REG_SZ")
+
+
 def _run_reg_add(key: str, name: str, type_: str, value: str) -> tuple[bool, str]:
     try:
         cmd = [
             "reg", "add", key,
             "/v", name,
-            "/t", type_.upper(),
+            "/t", reg_type_name(type_),
             "/d", str(value),
             "/f"
         ]
@@ -621,5 +650,30 @@ def telemetry_status() -> dict[str, Any]:
         status["tasks_present"] += 1
         if disabled:
             status["tasks_disabled"] += 1
+
+    # 一句话的结论，外加能逐项看的分项。界面要显示的是「关了几项」而不
+    # 是一个说不清的布尔值：任务有 19 个而机器上只存在 17 个，「12/19」
+    # 和「有 12 个关掉了」是两回事。
+    allow = status["registry"].get("AllowTelemetry")
+    # 服务这一项读回来的是一个字典（当前状态 + 启动类型），不是字符串。
+    # 「关掉」看的是启动类型：停着的服务下次开机自己又起来了。
+    present = 0
+    services_off = 0
+    for info in status["services"].values():
+        if not isinstance(info, dict):
+            continue
+        if info.get("start") == "missing":
+            continue
+        present += 1
+        if info.get("start") == "disabled":
+            services_off += 1
+    services_total = present
+    status["summary"] = {
+        "registry": "AllowTelemetry=0" if allow in (0, "0") else f"AllowTelemetry={allow}",
+        "services": f"{services_off}/{services_total}",
+        "hosts": f"{status['hosts_blocked_count']}/{len(_TELEMETRY_HOSTS)}",
+        "tasks": f"{status['tasks_disabled']}/{status['tasks_present']}",
+    }
+    status["disabled"] = bool(allow in (0, "0") and status["hosts_blocked"])
 
     return {"ok": True, "status": status}

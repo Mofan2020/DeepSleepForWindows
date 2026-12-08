@@ -162,6 +162,7 @@ DeepSleepForWindows update           check for a newer version and install it
 DeepSleepForWindows doctor              check that the setup is right
 DeepSleepForWindows selftest            check that the bundle is complete
 DeepSleepForWindows install             register the scheduled tasks
+DeepSleepForWindows restart             restart the background service
 DeepSleepForWindows uninstall           remove them
 ```
 

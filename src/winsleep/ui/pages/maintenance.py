@@ -208,13 +208,25 @@ class TelemetryPage(Page):
         if not result.get("ok"):
             self.state_text.configure(text=result.get("message", "读不到状态"))
             return
-        disabled = status.get("disabled")
-        if disabled is True:
-            self.state_text.configure(text="遥测现在是关掉的。")
-        elif disabled is False:
-            self.state_text.configure(text="遥测现在是系统默认状态。")
+
+        # 分项一定要摆出来。只给一句「当前状态」的话，用户没法判断到底改了
+        # 哪几项、有没有漏；上次就是因为界面读了一个不存在的字段，把整份
+        # 状态原样打成「状态不完整」。
+        summary = status.get("summary") or {}
+        parts = [
+            f"注册表 {summary['registry']}" if summary.get("registry") else "",
+            f"服务 {summary['services']} 已停用" if summary.get("services") else "",
+            f"域名 {summary['hosts']} 已屏蔽" if summary.get("hosts") else "",
+            f"计划任务 {summary['tasks']} 已禁用" if summary.get("tasks") else "",
+        ]
+        parts = [part for part in parts if part]
+        if status.get("disabled"):
+            head = "遥测现在是关掉的。"
+        elif parts:
+            head = "遥测还没全关，下面是现在的样子："
         else:
-            self.state_text.configure(text="状态不完整：" + str(status))
+            head = "读不到遥测的状态。"
+        self.state_text.configure(text="\n".join([head] + [f"· {part}" for part in parts]))
 
     def _disable(self) -> None:
         self._apply(True)

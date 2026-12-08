@@ -627,6 +627,18 @@ def _confirm_daemon_started(success_message: str) -> tuple[bool, str]:
 
 
 
+def restart_daemon() -> tuple[bool, str]:
+    """Stop the daemon and start it again.
+
+    A new download replaces the file the task points at, but a running
+    process keeps running the old code.  Without a restart the window
+    and the background half are two different versions, and every page
+    that asks the daemon for something new shows nothing.
+    """
+    stop_daemon()
+    return start_daemon()
+
+
 def stop_daemon() -> tuple[bool, str]:
     """Stop the daemon and the agent."""
     messages = []

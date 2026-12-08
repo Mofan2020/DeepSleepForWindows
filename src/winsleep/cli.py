@@ -304,6 +304,20 @@ def _cmd_stop(_args: argparse.Namespace) -> int:
     return 0 if ok else 1
 
 
+def _cmd_restart(_args: argparse.Namespace) -> int:
+    """Stop the background service and start it again.
+
+    The point is to make it run the file that is on disk now: a running
+    process keeps the copy it was started from, so replacing the program
+    leaves the two halves on different versions until it is restarted.
+    """
+    from .core import install
+
+    ok, detail = install.restart_daemon()
+    print(detail)
+    return 0 if ok else 1
+
+
 def _cmd_install(_args: argparse.Namespace) -> int:
     # Creating scheduled tasks requires administrator privileges.
     if not _is_admin():
@@ -684,6 +698,12 @@ def _cmd_doctor(_args: argparse.Namespace) -> int:
     print(f"  keep awake:  {cfg.get('keep_awake')}")
 
     print("")
+    print("the screen:")
+    from .ui.dpi import make_dpi_aware
+
+    print(f"  scaling:     {make_dpi_aware()}")
+
+    print("")
     print(f"plans: {len(state.get('plans') or [])}")
     for name, guid in zip(
         state.get("plans") or [], state.get("plan_guids") or [], strict=False
@@ -776,6 +796,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub.add_parser("start", help="start the background service").set_defaults(func=_cmd_start)
     sub.add_parser("stop", help="stop the background service").set_defaults(func=_cmd_stop)
+    sub.add_parser("restart", help="restart the background service").set_defaults(
+        func=_cmd_restart
+    )
     sub.add_parser("status", help="print the current state").set_defaults(func=_cmd_status)
     sub.add_parser("plans", help="list the power plans").set_defaults(func=_cmd_plans)
 

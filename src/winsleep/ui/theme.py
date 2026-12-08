@@ -11,7 +11,10 @@ from __future__ import annotations
 import tkinter as tk
 from tkinter import font as tkfont
 
-__all__ = ["COLORS", "FONT", "SPACE", "apply_ttk_style"]
+from .scale import init_scale as _init_scale
+from .scale import px, scale
+
+__all__ = ["COLORS", "FONT", "SPACE", "px", "init_scale", "scale", "apply_ttk_style"]
 
 COLORS = {
     "bg": "#0f1116",
@@ -79,6 +82,25 @@ FONT = _Fonts()
 
 SPACE = {"xs": 4, "sm": 8, "md": 12, "lg": 18, "xl": 26}
 
+#: 间距是按 100% 写下的，换算过一次之后就是当前缩放下的真实像素。
+_SPACED = False
+
+
+def init_scale(root: tk.Misc) -> float:
+    """按屏幕 DPI 定下缩放，并把间距表一起换算。
+
+    只能调一次：``SPACE`` 是原地改的，调两次就乘了两遍。窗口必须先声明
+    DPI 感知（见 :mod:`winsleep.ui.dpi`），否则 Tk 报的永远是 96，这里就
+    什么也不会变。
+    """
+    global _SPACED
+    factor = _init_scale(root)
+    if not _SPACED:
+        _SPACED = True
+        for key, value in list(SPACE.items()):
+            SPACE[key] = px(value)
+    return factor
+
 
 def apply_ttk_style(root: tk.Misc) -> None:
     """Make the ttk widgets that are used look like the rest of the window.
@@ -115,7 +137,7 @@ def apply_ttk_style(root: tk.Misc) -> None:
         foreground=COLORS["text"],
         arrowcolor=COLORS["sub"],
         borderwidth=0,
-        padding=6,
+        padding=px(6),
     )
     style.map(
         "TCombobox",
@@ -131,7 +153,7 @@ def apply_ttk_style(root: tk.Misc) -> None:
         fieldbackground=COLORS["card"],
         foreground=COLORS["text"],
         borderwidth=0,
-        rowheight=28,
+        rowheight=px(28),
     )
     style.map(
         "Treeview",
@@ -144,7 +166,7 @@ def apply_ttk_style(root: tk.Misc) -> None:
         foreground=COLORS["sub"],
         borderwidth=0,
         font=FONT.small(),
-        padding=(6, 6),
+        padding=(px(6), px(6)),
     )
     style.map("Treeview.Heading", background=[("active", COLORS["hover"])])
     style.configure(
@@ -153,7 +175,7 @@ def apply_ttk_style(root: tk.Misc) -> None:
         troughcolor=COLORS["bg"],
         bordercolor=COLORS["bg"],
         arrowcolor=COLORS["faint"],
-        width=10,
+        width=px(10),
     )
     style.map("Vertical.TScrollbar", background=[("active", COLORS["hover"])])
     style.configure("TSeparator", background=COLORS["stroke"])

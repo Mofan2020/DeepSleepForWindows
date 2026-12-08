@@ -29,7 +29,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-__all__ = ["make_user_writable"]
+__all__ = ["make_user_writable", "grant_users_modify"]
 
 log = logging.getLogger("winsleep.acl")
 
@@ -50,6 +50,36 @@ def make_user_writable(path: Path) -> bool:
     except Exception as exc:  # noqa: BLE001 - the log is not worth failing over
         log.debug("the permissions of %s could not be changed: %s", path, exc)
         return False
+
+
+#: BUILTIN\Users，写字符串形式，免得去查本地化后的组名。
+_USERS_SID = "S-1-5-32-545"
+
+
+def grant_users_modify(directory: Path) -> bool:
+    """让每个登录的用户都能在 ``directory`` 里读写。
+
+    配置文件放在 ``%ProgramData%`` 下面，是因为后台服务（SYSTEM）和窗口
+    （用户）要读同一份。可这份文件由 SYSTEM 创建，权限只给了 SYSTEM 和
+    管理员组：普通的（未提权的）窗口替换它时会被拒，界面上就是「拒绝
+    访问」，改一个开关都存不住。
+
+    这里把整个目录给 Users 组「修改」权限，连带新建的文件。目录里放的是
+    电源计划的设置和日志，没有口令一类的东西，本机用户本来也能读到它们。
+
+    只有能改权限的进程（SYSTEM 或提权的进程）调用才有意义，普通进程调用
+    会失败，返回 ``False``，不影响别的。
+    """
+    if sys.platform != "win32":
+        return False
+    if not directory.is_dir():
+        return False
+    result = _run(["icacls", str(directory), "/grant", f"*{_USERS_SID}:(OI)(CI)M"])
+    if result is None or result.returncode != 0:
+        log.debug("the permissions of %s were left alone", directory)
+        return False
+    log.info("every user may write in %s", directory)
+    return True
 
 
 def _make_user_writable_windows(path: Path) -> bool:

@@ -14,7 +14,7 @@ from collections.abc import Callable, Iterable
 from tkinter import ttk
 from typing import Any
 
-from .theme import COLORS, FONT, SPACE
+from .theme import COLORS, FONT, SPACE, px
 
 __all__ = [
     "Card",
@@ -56,7 +56,7 @@ def label(
         bg=parent.cget("bg") if "bg" in parent.keys() else COLORS["bg"],
         anchor="w",
         justify="left",
-        wraplength=wrap,
+        wraplength=px(wrap) if wrap else 0,
         **kwargs,
     )
     return widget
@@ -71,7 +71,7 @@ def sub(parent: tk.Misc, text: str, *, wrap: int = 0, tone: str = "sub") -> tk.L
 
 
 def divider(parent: tk.Misc) -> tk.Frame:
-    line = tk.Frame(parent, bg=COLORS["stroke_soft"], height=1)
+    line = tk.Frame(parent, bg=COLORS["stroke_soft"], height=px(1))
     line.pack(fill="x", pady=SPACE["sm"])
     return line
 
@@ -132,7 +132,7 @@ def table(
     )
     for key, title, width in columns:
         tree.heading(key, text=title)
-        tree.column(key, width=width, anchor="w", stretch=True)
+        tree.column(key, width=px(width), anchor="w", stretch=True)
     scroll = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
     tree.configure(yscrollcommand=scroll.set)
     tree.pack(side="left", fill="both", expand=True)
@@ -156,8 +156,9 @@ class Card(tk.Frame):
         title: str = "",
         subtitle: str = "",
         *,
-        padding: int = SPACE["lg"],
+        padding: int | None = None,
     ) -> None:
+        padding = SPACE["lg"] if padding is None else px(padding)
         super().__init__(
             parent,
             bg=COLORS["card"],
@@ -228,8 +229,18 @@ class Switch(tk.Canvas):
         command: Callable[[bool], None] | None = None,
     ) -> None:
         bg = parent.cget("bg") if "bg" in parent.keys() else COLORS["card"]
+        # 画布尺寸是物理像素，跟着屏幕缩放走；下面 _draw 里的坐标全部由
+        # 这两个数算出来，不能再写死。
+        # 不能叫 _w / _h：Tk 自己把 _w 用作控件的路径名，那是个字符串。
+        self._box_w = px(self.WIDTH)
+        self._box_h = px(self.HEIGHT)
         super().__init__(
-            parent, width=self.WIDTH, height=self.HEIGHT, bg=bg, highlightthickness=0, bd=0
+            parent,
+            width=self._box_w,
+            height=self._box_h,
+            bg=bg,
+            highlightthickness=0,
+            bd=0,
         )
         self._value = bool(value)
         self._command = command
@@ -263,12 +274,20 @@ class Switch(tk.Canvas):
         track = COLORS["accent"] if self._value else COLORS["stroke"]
         if not self._enabled:
             track = COLORS["stroke_soft"]
-        self.create_oval(1, 2, 23, 24, fill=track, outline=track)
-        self.create_oval(23, 2, 45, 24, fill=track, outline=track)
-        self.create_rectangle(12, 2, 34, 24, fill=track, outline=track)
-        x = 34 if self._value else 12
+        w, h = self._box_w, self._box_h
+        radius = h / 2.0
+        self.create_oval(0, 0, h, h, fill=track, outline=track)
+        self.create_oval(w - h, 0, w, h, fill=track, outline=track)
+        self.create_rectangle(radius, 0, w - radius, h, fill=track, outline=track)
+        knob = max(2.0, h - px(4))
+        centre = (w - radius) if self._value else radius
         self.create_oval(
-            x - 9, 4, x + 9, 22, fill=COLORS["accent_text"] if self._value else "#cfd5e2", outline=""
+            centre - knob / 2.0,
+            (h - knob) / 2.0,
+            centre + knob / 2.0,
+            (h + knob) / 2.0,
+            fill=COLORS["accent_text"] if self._value else "#cfd5e2",
+            outline="",
         )
 
 
@@ -297,14 +316,14 @@ class Button(tk.Label):
             bg=self._bg,
             fg=self._fg,
             font=(FONT.family, 10, "bold" if kind == "primary" else "normal"),
-            padx=14,
-            pady=7,
+            padx=px(14),
+            pady=px(7),
             cursor="hand2",
         )
         self._command = command
         self._enabled = True
         if width:
-            self.configure(width=width)
+            self.configure(width=px(width))
         self.bind("<Button-1>", self._click)
         self.bind("<Enter>", lambda _e: self._enabled and self.configure(bg=self._hover))
         self.bind("<Leave>", lambda _e: self._enabled and self.configure(bg=self._bg))
@@ -336,8 +355,8 @@ class Badge(tk.Label):
             fg=COLORS[self.TONES.get(tone, "sub")],
             bg=parent.cget("bg") if "bg" in parent.keys() else COLORS["card"],
             font=(FONT.family, 9, "bold"),
-            padx=8,
-            pady=3,
+            padx=px(8),
+            pady=px(3),
         )
         self._tone = tone
 
@@ -352,9 +371,11 @@ class Meter(tk.Canvas):
 
     def __init__(self, parent: tk.Misc, *, width: int = 260, height: int = 8) -> None:
         bg = parent.cget("bg") if "bg" in parent.keys() else COLORS["card"]
-        super().__init__(parent, width=width, height=height, bg=bg, highlightthickness=0, bd=0)
-        self._width = width
-        self._height = height
+        self._width = px(width)
+        self._height = px(height)
+        super().__init__(
+            parent, width=self._width, height=self._height, bg=bg, highlightthickness=0, bd=0
+        )
         self._value = 0.0
         self._draw()
 
@@ -384,9 +405,11 @@ class Sparkline(tk.Canvas):
 
     def __init__(self, parent: tk.Misc, *, width: int = 520, height: int = 90) -> None:
         bg = parent.cget("bg") if "bg" in parent.keys() else COLORS["card"]
-        super().__init__(parent, width=width, height=height, bg=bg, highlightthickness=0, bd=0)
-        self._width = width
-        self._height = height
+        self._width = px(width)
+        self._height = px(height)
+        super().__init__(
+            parent, width=self._width, height=self._height, bg=bg, highlightthickness=0, bd=0
+        )
         self._points: list[dict[str, Any]] = []
 
     def set_points(self, points: Iterable[dict[str, Any]]) -> None:
@@ -435,13 +458,13 @@ def toast(root: tk.Misc, text: str, tone: str = "info", *, ms: int = 3200) -> No
     except tk.TclError:
         pass
     frame = tk.Frame(window, bg=COLORS["card_alt"])
-    frame.pack(fill="both", expand=True, padx=1, pady=1)
+    frame.pack(fill="both", expand=True, padx=px(1), pady=px(1))
     label(
         frame,
         text,
         tone="text",
         wrap=420,
-    ).pack(padx=14, pady=10)
+    ).pack(padx=px(14), pady=px(10))
 
     window.update_idletasks()
     width = window.winfo_width()

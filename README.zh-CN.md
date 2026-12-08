@@ -112,6 +112,7 @@ DeepSleepForWindows update          检查新版本并安装
 DeepSleepForWindows doctor               检查装得对不对
 DeepSleepForWindows selftest             检查打包文件完整
 DeepSleepForWindows install              注册计划任务
+DeepSleepForWindows restart              重启后台服务
 DeepSleepForWindows uninstall            移除计划任务
 ```
 

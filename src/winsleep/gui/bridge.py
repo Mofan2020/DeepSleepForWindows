@@ -165,6 +165,28 @@ class Bridge:
         """
         try:
             config_mod.save(config, self._config_path)
+        except PermissionError as exc:
+            # 配置文件是后台服务（SYSTEM）写下的，它的权限常常只有 SYSTEM
+            # 和管理员组；窗口是普通权限，替换这个文件时被系统拒掉。这时
+            # 交给后台服务写 —— 它本来就该能写，写的也是同一份文件，用户
+            # 不必为此自己去改权限。
+            log.warning(
+                "the window may not write %s (%s); asking the daemon", self._config_path, exc
+            )
+            answer = self._daemon_request(
+                {"kind": "save_config", "config": config.to_dict()}, timeout=8.0
+            )
+            if answer is not None and answer.get("ok"):
+                log.info("the settings were written by the daemon to %s", self._config_path)
+                return {"ok": True, "message": "设置已由后台服务写入"}
+            reason = (answer or {}).get("message") or str(exc)
+            return {
+                "ok": False,
+                "message": (
+                    f"设置写不进去（{self._config_path}）：{reason}。"
+                    "后台服务没在运行；在侧栏底部点「启动后台服务」之后就能保存。"
+                ),
+            }
         except Exception as exc:  # noqa: BLE001 - 报告，不吞掉
             log.exception("the settings could not be written")
             return {
@@ -223,6 +245,7 @@ class Bridge:
             "active_plan": active[0] if active else "",
             "active_plan_guid": active[1] if active else "",
             "daemon_running": daemon_ping is not None,
+            "daemon_version": str((intent or {}).get("version") or ""),
             "idle_seconds": winapi.idle_seconds(),
             "intent": intent,
             "override_remaining": max(0, int(config.keep_awake_until - now)),
@@ -448,7 +471,9 @@ class Bridge:
         if not ok:
             return {"ok": False, "message": f"安装失败：{detail}"}
         try:
-            ok, detail = install.start_daemon()
+            # 重启而不是启动：装好的文件换了，正在跑的进程还是旧的，
+            # 新页面问不到东西，两半也答不上话。
+            ok, detail = install.restart_daemon()
         except Exception as exc:  # noqa: BLE001
             log.exception("the background service could not be started")
             return {"ok": False, "message": f"启动失败：{exc}"}
@@ -463,6 +488,22 @@ class Bridge:
         from ..core import install
 
         ok, detail = install.start_daemon()
+        return {"ok": ok, "message": detail}
+
+    def restart_service(self) -> dict[str, Any]:
+        """Stop the background service and start it again.
+
+        A replaced program file does not replace the process that is
+        already running from it.  The window and the background half
+        being two versions is what makes the new pages show nothing, so
+        the fix has to be a restart, not a second install.
+        """
+        if not _is_admin():
+            return _run_elevated_command("restart")
+
+        from ..core import install
+
+        ok, detail = install.restart_daemon()
         return {"ok": ok, "message": detail}
 
     def stop_service(self) -> dict[str, Any]:

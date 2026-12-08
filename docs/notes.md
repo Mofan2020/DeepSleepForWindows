@@ -301,6 +301,71 @@ macOS 版侧边栏的结构是分组 + 工具箱。工具箱不做（用户明�
 
 **快速退出不碰系统进程。** `quickquit.CRITICAL` 里是 explorer、svchost 这些，加上本程序自己的进程号，显式排除；子进程用 psutil 的树走完再杀。
 
+## 0.6.1 · 升级之后坏掉的三处
+
+### 设置写不进去：「拒绝访问」
+
+`%ProgramData%\DeepSleepForWindows\config.json` 是 daemon（SYSTEM）建的，它的 DACL 只给了
+SYSTEM 和 Administrators。窗口是普通权限（设计如此：窗口不需要管理员），于是
+`os.replace` 换不了这个文件：`PermissionError: [WinError 5]`。界面上是「设置好了过一会跳回
+原设置」，日志里是 `the settings could not be written`。
+
+两条路一起走：
+
+- daemon 加一个 `save_config` 消息。窗口直接写失败时，把整份配置交给 daemon 写 —— 同一份
+  文件、同一个有权力的身份，用户不必自己去改权限。
+- daemon 启动时用 `icacls /grant *S-1-5-32-545:(OI)(CI)M` 把程序目录交给 Users 组「修改」。
+  目录里只有设置和日志，没有口令一类的东西，本机用户本来就读得到。
+
+**`_is_writable` 的判据是错的。** 它用「新建一个探针文件」来判断能不能写，而新建和替换是
+两回事：目录里 Users 有「写数据」的权限，能新建；替换一个 SYSTEM 建的旧文件要的是
+`DELETE` 权限，那没有。这个假阳性让路径选择在权限不对的时候仍然选了 ProgramData。
+
+### 遥测一个注册表值都没写进去
+
+`reg add` 的类型要的是 `REG_DWORD`，表里写的是 `dword`，代码把它 `.upper()` 成了 `DWORD`。
+28 个值全部回「错误: 无效语法」，而返回只写「registry: 0 keys set」，看着像权限不够。
+`telemetry.reg_type_name` 做映射，`dword → REG_DWORD`、`string → REG_SZ`。
+
+### 遥测页显示「状态不完整」
+
+界面读的是 `status["disabled"]`，而 `telemetry_status()` 返回的是 `registry / services /
+hosts_blocked / tasks_*` 四组，从来没有这个字段，所以永远走「不完整」那一支，整份状态被
+原样打成一行。现在核心补了 `summary`（四项各多少）和 `disabled`，界面逐项显示。
+
+### 后台服务跑的还是旧版本
+
+换掉程序文件不会换掉正在跑的进程。升级之后 daemon 还是升级前的那一份，新加的页面问它要
+监控、告警、唤醒，它没有，于是那些页一片空白；日志里一个字都不会有，因为旧 daemon 根本
+不知道有新消息。
+
+- daemon 的 status 带上自己的版本号。
+- 侧栏底部显示后台的版本，和窗口自己的不一致时写成「后台服务停在 0.6.0」，旁边就是
+  「重启后台服务」。
+- `install` 改成重启而不是启动：光启动不起来，端口还被旧进程占着。
+- 命令行多了 `restart` 子命令。
+
+### 200% 缩放
+
+窗口默认是 DPI 不感知的：Windows 把整块画面按位图放大再拉，200% 的屏幕上字就发虚——远程
+桌面到一台 retina 屏幕的机器上最明显，看着像「分辨率不够」。
+
+- 建 Tk 之前声明 `SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2)`，拿不到就退到
+  `SetProcessDpiAwareness(2)`、再退到 `SetProcessDPIAware()`。声明只能做一次，所以要在
+  `tk.Tk()` 之前。
+- 声明之后 Tk 给的是真实物理像素：字体按点算会自己变大，写死的像素不会。所以
+  `ui/scale.py` 记下倍数，`theme.px()` 把画布大小、内边距、换行宽度一起乘上；间距表在
+  `init_scale` 里原地换算，只能调一次。
+- 窗口尺寸按可用屏幕夹一下：200% 下 2560×1440 只有 1280×720 的有效区域，写死的
+  1160×800 会有一截跑到屏幕外面。
+- 换算单独放在 `ui/scale.py`，是因为它不需要 Tk，这样算法在任何机器上都能测。
+
+### 任务栏上的羽毛图标
+
+Tk 自己不设窗口图标，任务栏按钮就是那只羽毛。窗口现在用 `iconbitmap(default=...)`（连之后
+弹出的 Toplevel 一起）和 `iconphoto`，并给进程设了 `AppUserModelID`，任务栏按这个身份分组、
+用 exe 里编译进去的图标。
+
 ## 没做的部分
 
 - **没有做工具箱。** 用户明确说不要。

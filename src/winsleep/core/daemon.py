@@ -27,6 +27,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
+from ..version import __version__
 from . import alerts as alerts_mod
 from . import audit as audit_mod
 from . import config as config_mod
@@ -197,6 +198,8 @@ class StateServer:
             return self._restore_plan(message)
         if kind == "create_plan":
             return self._create_plan(message)
+        if kind == "save_config":
+            return self._save_config(message)
         if kind == "clear_alerts":
             self._clear_alerts()
             return b'{"ok":true}'
@@ -320,6 +323,30 @@ class StateServer:
             log.info("the plan %s was deleted", guid)
         return json.dumps({"ok": ok, "message": detail}, ensure_ascii=False).encode("utf-8")
 
+
+    def _save_config(self, message: dict[str, Any]) -> bytes:
+        """写配置文件。
+
+        窗口是普通权限，配置文件却是这个进程（SYSTEM）建下的，权限往往
+        只给了 SYSTEM 和管理员组 —— 用户在窗口里改一个开关，系统回一句
+        「拒绝访问」，界面每五秒又把值刷回去，看起来就是「设置保存不了」。
+        这个进程改成能够写它，于是窗口把它交过来写。
+
+        只接受整份配置：界面手里是完整的一份，合并的规则也留在界面那一侧，
+        两边各写一半只会让「谁说了算」变得说不清。
+        """
+        payload = message.get("config")
+        if not isinstance(payload, dict):
+            return b'{"ok":false,"message":"no config"}'
+        path = paths.config_path()
+        try:
+            fresh = config_mod.Config.from_dict(payload)
+            config_mod.save(fresh, path)
+        except Exception as exc:  # noqa: BLE001 - 原因要回给界面
+            log.exception("the daemon could not write %s", path)
+            return json.dumps({"ok": False, "message": str(exc)}).encode("utf-8")
+        log.info("the settings were written by the daemon to %s", path)
+        return json.dumps({"ok": True, "config": fresh.to_dict()}).encode("utf-8")
 
 class Daemon:
     """The background service."""
@@ -460,6 +487,9 @@ class Daemon:
             return {"ok": False, "message": "not decided yet"}
         return {
             "ok": True,
+            # 窗口靠这个判断两半是不是同一个版本：装好的文件换了，正在跑的
+            # 进程还是旧的，新加的页面会一片空白，而日志里一个字都不会有。
+            "version": __version__,
             "plan": intent.plan or "",
             "keep_awake": intent.keep_awake,
             "lock_screen": intent.lock_screen,
@@ -966,6 +996,16 @@ def main() -> int:
         format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
     )
     logging.getLogger("winsleep").setLevel(logging.INFO)
+
+    # 这个进程是 SYSTEM，能把配置目录的权限补上：文件是它自己建的，
+    # 权限只给了 SYSTEM 和管理员组，普通权限的窗口替换不了它。趁这里
+    # 能改，一次改好，之后窗口自己就能写。
+    try:
+        from . import acl
+
+        acl.grant_users_modify(paths.app_dir())
+    except Exception as exc:  # noqa: BLE001 - 改不了也不影响后台
+        log.debug("the program folder keeps its permissions: %s", exc)
 
     daemon = Daemon()
     try:
