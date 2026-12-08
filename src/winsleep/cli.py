@@ -732,9 +732,11 @@ def _cmd_doctor(_args: argparse.Namespace) -> int:
 
     print("")
     print("the screen:")
-    from .ui.dpi import make_dpi_aware
+    from .ui.dpi import awareness_now, make_dpi_aware
 
-    print(f"  scaling:     {make_dpi_aware()}")
+    make_dpi_aware()
+    value, name = awareness_now()
+    print(f"  scaling:     {name} ({value})")
 
     print("")
     print(f"plans: {len(state.get('plans') or [])}")
