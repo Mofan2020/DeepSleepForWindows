@@ -288,21 +288,23 @@ def register(entry: WakeEntry, executable: Path, arguments: str) -> tuple[bool, 
 
 
 def remove(entry: WakeEntry) -> tuple[bool, str]:
-    """Delete the task for one entry.  A missing task counts as removed."""
+    """Delete the task for one entry.
+
+    A task that is not there counts as removed - the caller asked for
+    "there is no task for this entry", and that is what it now has.
+    Whether it really went is asked afterwards rather than guessed from
+    the exit code: ``schtasks`` returns 1 for "not found" and for real
+    failures alike, so the code alone cannot tell them apart.
+    """
     if sys.platform != "win32":
         return True, "不在 Windows 上，什么也没有做"
-    result = _run_schtasks(
-        ["schtasks", "/Delete", "/TN", task_name(entry), "/F"]
-    )
-    if result.returncode != 0:
-        detail = (_decode(result.stderr) or _decode(result.stdout)).strip()
-        # The scheduler says "cannot find the task" in its own language,
-        # so the exit code alone is not enough to tell the two cases
-        # apart.  A missing task is not a failure for the caller.
-        if "ERROR:" in detail or result.returncode == 1:
-            return True, detail or "task was not there"
-        return False, detail or "schtasks failed"
-    return True, task_name(entry)
+    result = _run_schtasks(["schtasks", "/Delete", "/TN", task_name(entry), "/F"])
+    detail = (_decode(result.stderr) or _decode(result.stdout)).strip()
+
+    check = _run_schtasks(["schtasks", "/Query", "/TN", task_name(entry)])
+    if check.returncode != 0:
+        return True, task_name(entry)
+    return False, detail or "the task is still there"
 
 
 def _decode(raw: bytes | None) -> str:

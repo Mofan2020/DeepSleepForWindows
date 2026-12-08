@@ -58,6 +58,7 @@ class Shell(tk.Tk):
         self._show_server: Any = None
         self._hotkey_thread: _HotkeyThread | None = None
         self._hotkey_text = ""
+        self._hotkey_attempt = 0.0
         self._polls = 0
 
         self.title(DISPLAY_NAME)
@@ -355,13 +356,24 @@ class Shell(tk.Tk):
 
     def _sync_hotkey(self) -> None:
         text = str((self.state.get("config") or {}).get("quick_quit_hotkey") or "")
-        if text == self._hotkey_text and self._hotkey_thread is not None:
+        thread = self._hotkey_thread
+        if text == self._hotkey_text and thread is not None and thread.is_alive():
+            return
+        # A thread that died failed to register (usually because another
+        # program holds the key).  Trying again now and then is how it
+        # comes back once that program lets go - but not every second.
+        if (
+            text == self._hotkey_text
+            and thread is not None
+            and time.time() - self._hotkey_attempt < 10
+        ):
             return
         self._hotkey_text = text
         self._stop_hotkey()
         if not text or sys.platform != "win32":
             self.hotkey_status = {"ok": False, "message": "快捷键只在 Windows 上注册。"}
             return
+        self._hotkey_attempt = time.time()
         thread = _HotkeyThread(self, text)
         thread.start()
         self._hotkey_thread = thread

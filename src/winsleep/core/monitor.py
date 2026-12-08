@@ -117,7 +117,7 @@ def _read_gpu(reading: dict[str, Any]) -> None:
     except Exception:  # noqa: BLE001
         return
     try:
-        reading["gpu"] = gpu.gpu_load()
+        reading["gpu"] = gpu.gpu_load_smi()
     except Exception as exc:  # noqa: BLE001
         log.debug("the graphics load could not be read: %s", exc)
     try:

@@ -58,6 +58,7 @@ from typing import Any
 __all__ = [
     "GPUState",
     "gpu_load",
+    "gpu_load_smi",
     "gpu_state",
     "gpu_temperature",
     "is_nvidia_present",
@@ -316,13 +317,18 @@ def gpu_state() -> GPUState:
 def set_gpu_preference(preference: str) -> GPUState:
     """Tell the driver which way to lean when the card is idle.
 
-    *preference* is "saver" or "performance".  The value is written to
-    the registry, where Windows reads it from.
+    *preference* is "saver", "performance" or "system" (let Windows
+    decide).  The value is written to the registry, where Windows reads
+    it from.
 
     The result says whether the write went through.  It does not claim
     that the card fell asleep - that is the driver's business.
     """
-    values = {"saver": PREFERENCE_SAVER, "performance": PREFERENCE_PERFORMANCE}
+    values = {
+        "saver": PREFERENCE_SAVER,
+        "performance": PREFERENCE_PERFORMANCE,
+        "system": "1",
+    }
     wanted = preference.strip().lower()
     value = values.get(wanted)
     if value is None:
@@ -426,6 +432,17 @@ def _load_from_nvidia_smi() -> int:
         if 0 <= value <= 100:
             return value
     return -1
+
+
+def gpu_load_smi() -> int:
+    """The load from ``nvidia-smi`` only, or -1.
+
+    The daemon samples the load every few seconds, and the performance
+    counter fallback is documented to crash the process on some
+    machines, so the sampler never asks for it.  A background service
+    that disappears is worse than a load that is not known.
+    """
+    return _load_from_nvidia_smi()
 
 
 def gpu_temperature() -> int | None:

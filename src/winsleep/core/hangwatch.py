@@ -31,21 +31,23 @@ def hung_windows(limit: int = 20) -> list[dict[str, Any]]:
         return []
 
     rows: list[dict[str, Any]] = []
-    callback_type = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+    # WNDENUMPROC returns BOOL, which is a 4-byte int.  c_bool is one
+    # byte, and a callback declared with the wrong width corrupts the stack.
+    callback_type = ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
 
-    def _visit(hwnd: int, _param: int) -> bool:
+    def _visit(hwnd: int, _param: int) -> int:
         try:
             if not user32.IsWindowVisible(hwnd):
-                return True
+                return 1
             if user32.GetWindow(hwnd, GW_OWNER):
                 # A dialog owned by another window is reported through
                 # its owner; two rows for one program is noise.
-                return True
+                return 1
             length = user32.GetWindowTextLengthW(hwnd)
             if length <= 0:
-                return True
+                return 1
             if not user32.IsHungAppWindow(hwnd):
-                return True
+                return 1
             buffer = ctypes.create_unicode_buffer(length + 1)
             user32.GetWindowTextW(hwnd, buffer, length + 1)
             pid = ctypes.c_ulong(0)
@@ -58,8 +60,8 @@ def hung_windows(limit: int = 20) -> list[dict[str, Any]]:
                 }
             )
         except Exception:  # noqa: BLE001 - one bad window must not stop the scan
-            return True
-        return len(rows) < limit
+            return 1
+        return int(len(rows) < limit)
 
     try:
         user32.EnumWindows(callback_type(_visit), 0)
