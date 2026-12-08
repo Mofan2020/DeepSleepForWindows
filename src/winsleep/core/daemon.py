@@ -27,7 +27,10 @@ import time
 from collections.abc import Callable
 from typing import Any
 
+from . import alerts as alerts_mod
+from . import audit as audit_mod
 from . import config as config_mod
+from . import monitor as monitor_mod
 from . import paths, stability, winapi, winpower
 from .decide import Intent, decide
 from .rules import Rule, Snapshot, evaluate
@@ -51,6 +54,11 @@ LOG_TRIM_INTERVAL_SECONDS = 60.0
 #: Windows drops the state if it is not refreshed, so this has to be
 #: more frequent than the tick.
 KEEP_AWAKE_REFRESH_SECONDS = 10.0
+
+#: How often the monitor samples the machine.  The tick is five seconds
+#: as well, so this is "once per tick"; the rule holds, rather than the
+#: sample count, decides whether something is worth reporting.
+MONITOR_INTERVAL_SECONDS = 5.0
 
 
 @dataclasses.dataclass
@@ -91,6 +99,10 @@ class StateServer:
         #: owns the socket, the loop owns the decision - the window asks
         #: the server, which asks this.
         self.on_status: Callable[[], dict[str, Any]] | None = None
+        #: Alerts that fired and that the agent has not shown yet.  The
+        #: agent is the only half with a desktop, so a message box has
+        #: to come from there.
+        self.pending_notes: list[dict[str, Any]] = []
 
     @property
     def port(self) -> int:
@@ -185,6 +197,9 @@ class StateServer:
             return self._restore_plan(message)
         if kind == "create_plan":
             return self._create_plan(message)
+        if kind == "clear_alerts":
+            self._clear_alerts()
+            return b'{"ok":true}'
         if kind == "report":
             try:
                 idle = float(message.get("idle_seconds", -1.0))
@@ -192,6 +207,9 @@ class StateServer:
                 idle = -1.0
             self.agent.idle_seconds = idle
             self.agent.updated_at = time.time()
+            hung = message.get("hung")
+            if isinstance(hung, list):
+                self._agent_hung = [row for row in hung if isinstance(row, dict)][:20]
             if self.on_agent_update:
                 try:
                     self.on_agent_update(self.agent)
@@ -199,10 +217,13 @@ class StateServer:
                     log.exception("the agent update callback failed")
             # A pending lock request travels back with the reply, so the
             # agent learns about it without a second round trip.
-            reply = {"ok": True}
+            reply: dict[str, Any] = {"ok": True}
             if self.agent.lock_requested:
                 reply["lock"] = True
                 self.agent.lock_requested = False
+            if self.pending_notes:
+                reply["notify"] = self.pending_notes[:3]
+                del self.pending_notes[:3]
             return json.dumps(reply).encode("utf-8")
 
         return b'{"ok":false,"error":"unknown message"}'
@@ -330,6 +351,33 @@ class Daemon:
         #: 计划要稳定一段时间才真的切。抖动的读数凑不满这个时间。
         self._plan_stabilizer = stability.PlanStabilizer()
 
+        # -- the parts added for the monitoring pages -------------------
+        #: The sampler the monitor pages and the alert rules read.
+        self._monitor = monitor_mod.Monitor()
+        #: Fires an alert once a threshold has held long enough.
+        self._alert_engine = alerts_mod.AlertEngine()
+        #: The record of who changed the power plan.
+        self._audit = audit_mod.AuditStore(paths.app_dir() / "audit.json")
+        #: The alerts that recently fired, newest last.
+        self._recent_alerts: list[dict[str, Any]] = []
+        #: The windows the agent said stopped responding.
+        self._agent_hung: list[dict[str, Any]] = []
+        #: The plan this daemon last put in place, so a change made by
+        #: something else can be told from the program's own switch.
+        self._last_applied_guid = ""
+        #: The name of that plan, for the change log.  Kept next to the
+        #: GUID so recording a change does not need a registry read.
+        self._last_applied_name = ""
+        #: The wake entries that were last written to the scheduler.
+        self._wake_signature = ""
+        #: The ids of the wake tasks that exist right now.
+        self._wake_ids: set[str] = set()
+        #: When the monitor last sampled.  The tick is five seconds and
+        #: the monitor is told a sample interval; this keeps them apart.
+        self._last_sample = 0.0
+        #: When the sleep deadline was acted on, so it only fires once.
+        self._sleep_fired = False
+
     # -- lifecycle -------------------------------------------------------
 
     def run_forever(self) -> None:
@@ -420,6 +468,13 @@ class Daemon:
             "at": self._current_intent_at,
             "agent_idle": self._server.agent.idle_seconds,
             "agent_fresh": self._server.agent.is_fresh(),
+            "monitor": self._monitor.last,
+            "monitor_history": self._monitor.series(),
+            "alerts": self._recent_alerts[-20:],
+            "audit": self._audit.entries(30),
+            "hung": self._agent_hung,
+            "conflict": self._conflict_warning,
+            "wake_tasks": sorted(self._wake_ids),
         }
 
     def _tick(self) -> None:
@@ -436,6 +491,7 @@ class Daemon:
             )
             self._last_intent = intent
         self._apply(config, intent)
+        self._watch(config)
 
     @staticmethod
     def _same_decision(one: Intent | None, other: Intent | None) -> bool:
@@ -688,6 +744,108 @@ class Daemon:
             raw = 0.0
         return self._cpu_average.add(raw)
 
+    # -- monitoring, the sleep deadline and the wake-ups ------------------
+
+    def _watch(self, config: config_mod.Config) -> None:
+        """The parts of a tick that are not a power-plan decision."""
+        self._run_monitor(config)
+        self._check_sleep_deadline(config)
+        self._sync_wake_entries(config)
+
+    def _run_monitor(self, config: config_mod.Config) -> None:
+        """Sample the machine and let the alert rules look at it."""
+        rules = list(config.alert_rules) + alerts_mod.implicit_rules(
+            config.monitor_enabled,
+            config.monitor_cpu_percent,
+            config.monitor_ram_percent,
+            config.monitor_disk_percent,
+            config.monitor_hold_seconds,
+            config.monitor_process_ram_mb,
+        )
+        if not rules:
+            return
+
+        now = time.time()
+        if now - self._last_sample < MONITOR_INTERVAL_SECONDS:
+            return
+        self._last_sample = now
+
+        needs_gpu = any(rule.metric in ("gpu", "temp") for rule in rules)
+        reading = self._monitor.tick(include_gpu=needs_gpu)
+        for alert in self._alert_engine.evaluate(reading, rules, now=now):
+            log.warning("alert: %s", alert["text"])
+            self._recent_alerts.append(alert)
+            self._server.pending_notes.append({"title": alert["name"], "text": alert["text"]})
+        del self._recent_alerts[:-100]
+        del self._server.pending_notes[:-10]
+
+    def _clear_alerts(self) -> None:
+        self._recent_alerts.clear()
+        self._server.pending_notes.clear()
+        self._alert_engine.reset()
+        log.info("the alert history was cleared")
+
+    def _check_sleep_deadline(self, config: config_mod.Config) -> None:
+        """Put the machine to sleep when the countdown runs out."""
+        if config.sleep_until <= 0:
+            self._sleep_fired = False
+            return
+        if self._sleep_fired or time.time() < config.sleep_until:
+            return
+        self._sleep_fired = True
+        if sys.platform != "win32":
+            return
+        ok = winapi.suspend(hibernate=False)
+        log.info("the sleep countdown ran out; suspend requested: %s", ok)
+        # Clear the deadline, otherwise every tick after the machine
+        # wakes up asks to sleep again straight away.
+        fresh = config_mod.load(self._config_path)
+        fresh.sleep_until = 0.0
+        try:
+            config_mod.save(fresh, self._config_path)
+        except OSError as exc:
+            log.warning("the sleep deadline could not be cleared: %s", exc)
+
+    def _sync_wake_entries(self, config: config_mod.Config) -> None:
+        """Make the scheduled tasks match the wake entries in the config.
+
+        Writing a task needs the scheduler and a machine that has one,
+        so this is a no-op elsewhere.  The signature comparison is what
+        keeps the scheduler from being rewritten every five seconds -
+        ``schtasks`` is not free and the tasks do not change often.
+        """
+        if sys.platform != "win32":
+            return
+
+        entries = [
+            entry
+            for entry in config.wake_entries
+            if entry.enabled and entry.validate() is None
+        ]
+        signature = "|".join(
+            sorted(
+                f"{entry.id}:{entry.time}:{','.join(str(day) for day in entry.weekdays)}:{entry.date}"
+                for entry in entries
+            )
+        )
+        if signature == self._wake_signature:
+            return
+        self._wake_signature = signature
+
+        from . import install, wake
+
+        executable, arguments = install.program_command("wake")
+        wanted = {entry.id for entry in entries}
+        for stale in self._wake_ids - wanted:
+            wake.remove(wake.WakeEntry(id=stale))
+        for entry in entries:
+            ok, detail = wake.register(entry, executable, arguments)
+            if ok:
+                log.info("the wake-up %s was scheduled", detail)
+            else:
+                log.warning("the wake-up %s could not be scheduled: %s", entry.time, detail)
+        self._wake_ids = wanted
+
     # -- acting -----------------------------------------------------------
 
     def _apply(self, config: config_mod.Config, intent: Intent) -> None:
@@ -702,7 +860,10 @@ class Daemon:
         now = time.time()
         if intent.keep_awake and now - self._last_keep_awake >= KEEP_AWAKE_REFRESH_SECONDS:
             self._last_keep_awake = now
-            winapi.keep_awake()
+            # ES_DISPLAY_REQUIRED is what keeps the screen lit; without
+            # it Windows dims and then blanks the display while the
+            # system itself stays awake.
+            winapi.keep_awake(disable_display=config.display_keep_awake)
         elif not intent.keep_awake:
             winapi.release_execution_state()
             self._last_keep_awake = 0.0
@@ -731,9 +892,25 @@ class Daemon:
         actual_guid = actual[1] if actual else ""
         expected_guid = winpower.plan_guid_of(expected) or ""
 
+        # A plan the program did not put there was changed by something
+        # else.  Recording it here is what the external-activity page
+        # shows; the daemon cannot learn *which* program did it, and
+        # says so rather than guessing.
+        if (
+            self._last_applied_guid
+            and actual_guid
+            and actual_guid != self._last_applied_guid
+        ):
+            before = self._last_applied_name or self._last_applied_guid
+            after = actual[0] if actual else actual_guid
+            self._audit.record(before, after, "外部程序")
+            log.info("the power plan was changed outside the program: %s -> %s", before, after)
+
         if actual_guid and expected_guid and actual_guid == expected_guid:
             self._plan_failures = 0
             self._current_plan = expected
+            self._last_applied_guid = actual_guid
+            self._last_applied_name = expected
             return
 
         # The plan is not what it should be.  It may be that something
@@ -743,6 +920,8 @@ class Daemon:
         if ok:
             self._plan_failures = 0
             self._current_plan = expected
+            self._last_applied_guid = expected_guid
+            self._last_applied_name = expected
             # The warning was about the plan not being restorable; now
             # it is, so the warning has to go as well.
             self._conflict_warning = ""

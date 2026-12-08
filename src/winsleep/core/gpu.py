@@ -59,6 +59,7 @@ __all__ = [
     "GPUState",
     "gpu_load",
     "gpu_state",
+    "gpu_temperature",
     "is_nvidia_present",
     "set_gpu_preference",
 ]
@@ -425,6 +426,45 @@ def _load_from_nvidia_smi() -> int:
         if 0 <= value <= 100:
             return value
     return -1
+
+
+def gpu_temperature() -> int | None:
+    """The temperature the driver reports, in °C, or ``None``.
+
+    Windows has no general API for this, so the figure comes from
+    ``nvidia-smi`` when the NVIDIA driver is installed.  A machine
+    without it gets ``None``, which the interface shows as "读不到"
+    rather than as a number.
+    """
+    if sys.platform != "win32":
+        return None
+    try:
+        import subprocess
+
+        result = subprocess.run(
+            [
+                "nvidia-smi",
+                "--query-gpu=temperature.gpu",
+                "--format=csv,noheader,nounits",
+            ],
+            capture_output=True,
+            timeout=5,
+            text=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except Exception as exc:  # noqa: BLE001 - the tool may not be there
+        log.debug("nvidia-smi could not be run: %s", exc)
+        return None
+    if result.returncode != 0:
+        return None
+    for line in (result.stdout or "").splitlines():
+        try:
+            value = int(float(line.strip().split(",")[0]))
+        except (ValueError, IndexError):
+            continue
+        if 0 <= value <= 150:
+            return value
+    return None
 
 
 def _load_from_counters() -> int:

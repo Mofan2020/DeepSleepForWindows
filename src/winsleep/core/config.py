@@ -18,7 +18,9 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from .alerts import AlertRule
 from .rules import Rule
+from .wake import WakeEntry
 
 __all__ = ["Config", "load", "save"]
 
@@ -57,6 +59,36 @@ class Config:
     #: The user rules, evaluated in priority order.
     rules: list[Rule] = dataclasses.field(default_factory=list)
 
+    #: Whether the display is held on as well as the system.  On its
+    #: own this does nothing; it only changes what "keep awake" means.
+    display_keep_awake: bool = False
+
+    #: Absolute time, in epoch seconds, at which the machine is put to
+    #: sleep on its own.  Zero is "nothing planned".  A deadline rather
+    #: than a minute count, for the same reason as ``keep_awake_until``.
+    sleep_until: float = 0.0
+
+    #: The system monitor and its built-in thresholds.
+    monitor_enabled: bool = False
+    monitor_cpu_percent: float = 85.0
+    monitor_ram_percent: float = 90.0
+    monitor_disk_percent: float = 90.0
+    monitor_hold_seconds: int = 60
+    monitor_process_ram_mb: int = 4096
+
+    #: The user's own alert rules.
+    alert_rules: list[AlertRule] = dataclasses.field(default_factory=list)
+
+    #: The planned wake-ups.
+    wake_entries: list[WakeEntry] = dataclasses.field(default_factory=list)
+
+    #: Programs the quick-quit hotkey ends, by executable name.
+    quick_quit_targets: tuple[str, ...] = ()
+    quick_quit_hotkey: str = "Ctrl+Alt+Q"
+
+    #: The page the window opens on.
+    last_page: str = "dashboard"
+
     #: The GUID of the plan the user edited last.  The interface opens
     #: on this one.
     last_plan_guid: str = ""
@@ -88,6 +120,19 @@ class Config:
             "server_lock_seconds": self.server_lock_seconds,
             "keep_awake": self.keep_awake,
             "rules": [rule.to_dict() for rule in self.rules],
+            "display_keep_awake": self.display_keep_awake,
+            "sleep_until": self.sleep_until,
+            "monitor_enabled": self.monitor_enabled,
+            "monitor_cpu_percent": self.monitor_cpu_percent,
+            "monitor_ram_percent": self.monitor_ram_percent,
+            "monitor_disk_percent": self.monitor_disk_percent,
+            "monitor_hold_seconds": self.monitor_hold_seconds,
+            "monitor_process_ram_mb": self.monitor_process_ram_mb,
+            "alert_rules": [rule.to_dict() for rule in self.alert_rules],
+            "wake_entries": [entry.to_dict() for entry in self.wake_entries],
+            "quick_quit_targets": list(self.quick_quit_targets),
+            "quick_quit_hotkey": self.quick_quit_hotkey,
+            "last_page": self.last_page,
             "last_plan_guid": self.last_plan_guid,
             "log_max_lines": self.log_max_lines,
             "log_max_age_days": self.log_max_age_days,
@@ -113,6 +158,27 @@ class Config:
             server_lock_seconds=int(_number(raw, "server_lock_seconds", 300)),
             keep_awake=bool(raw.get("keep_awake", False)),
             rules=[Rule.from_dict(r) for r in raw.get("rules", []) or []],
+            display_keep_awake=bool(raw.get("display_keep_awake", False)),
+            sleep_until=max(0.0, float(_number(raw, "sleep_until", 0.0))),
+            monitor_enabled=bool(raw.get("monitor_enabled", False)),
+            monitor_cpu_percent=max(0.0, float(_number(raw, "monitor_cpu_percent", 85.0))),
+            monitor_ram_percent=max(0.0, float(_number(raw, "monitor_ram_percent", 90.0))),
+            monitor_disk_percent=max(0.0, float(_number(raw, "monitor_disk_percent", 90.0))),
+            monitor_hold_seconds=max(0, int(_number(raw, "monitor_hold_seconds", 60))),
+            monitor_process_ram_mb=max(0, int(_number(raw, "monitor_process_ram_mb", 4096))),
+            alert_rules=[
+                AlertRule.from_dict(r) for r in raw.get("alert_rules", []) or [] if isinstance(r, dict)
+            ],
+            wake_entries=[
+                WakeEntry.from_dict(r)
+                for r in raw.get("wake_entries", []) or []
+                if isinstance(r, dict)
+            ],
+            quick_quit_targets=tuple(
+                str(p).strip() for p in raw.get("quick_quit_targets", []) or [] if str(p).strip()
+            ),
+            quick_quit_hotkey=str(raw.get("quick_quit_hotkey", "Ctrl+Alt+Q") or "Ctrl+Alt+Q"),
+            last_page=str(raw.get("last_page", "dashboard") or "dashboard"),
             last_plan_guid=str(raw.get("last_plan_guid", "") or ""),
             log_max_lines=max(0, int(_number(raw, "log_max_lines", 0))),
             log_max_age_days=max(0.0, float(_number(raw, "log_max_age_days", 0.0))),

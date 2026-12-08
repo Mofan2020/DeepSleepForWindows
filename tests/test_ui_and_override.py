@@ -288,48 +288,39 @@ def test_the_hold_command_refuses_a_word(tmp_path, monkeypatch, capsys):
 # ------------------------------------------------------------- the bundle
 
 
-def test_the_selftest_fails_when_an_interface_file_is_missing(tmp_path, monkeypatch, capsys):
-    """A frozen build can carry a module and forget a file.
+def test_the_selftest_fails_when_the_window_module_is_missing(monkeypatch, capsys):
+    """A frozen build can carry the core and forget the window.
 
-    The window is three files.  If one of them is not in the bundle the
-    window opens blank, and nothing in the log says which file it was.
+    The self test imports the pieces that matter, so a module that did
+    not land in the bundle is named before the program is handed out.
     """
-    from winsleep import cli
-    from winsleep.gui import app as app_mod
+    import importlib
 
-    (tmp_path / "index.html").write_text("<html></html>", encoding="utf-8")
-    (tmp_path / "app.js").write_text("// code", encoding="utf-8")
-    # style.css is deliberately left out.
-    monkeypatch.setattr(app_mod, "_assets_dir", lambda: tmp_path)
+    from winsleep import cli
+
+    real_import = importlib.import_module
+
+    def fake_import(name, *args, **kwargs):
+        if name == "winsleep.ui.app":
+            raise ImportError("no module named 'winsleep.ui.app'")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(importlib, "import_module", fake_import)
 
     assert cli._cmd_selftest(argparse.Namespace()) == 1
     out = capsys.readouterr().out
-    assert "style.css" in out
+    assert "winsleep.ui.app" in out
 
 
-def test_the_selftest_passes_when_the_files_are_there(tmp_path, monkeypatch):
-    from winsleep import cli
-    from winsleep.gui import app as app_mod
+def test_the_selftest_names_the_window_toolkit():
+    """Tkinter is the window.  If it is missing the program has no interface."""
+    from pathlib import Path
 
-    for name in ("index.html", "app.js", "style.css"):
-        (tmp_path / name).write_text("x", encoding="utf-8")
-    monkeypatch.setattr(app_mod, "_assets_dir", lambda: tmp_path)
-
-    assert cli._cmd_selftest(argparse.Namespace()) == 0
-
-
-def test_an_empty_interface_file_counts_as_missing(tmp_path, monkeypatch, capsys):
-    """PyInstaller can carry a zero byte file.  That renders as blank."""
-    from winsleep import cli
-    from winsleep.gui import app as app_mod
-
-    (tmp_path / "index.html").write_text("<html></html>", encoding="utf-8")
-    (tmp_path / "app.js").write_text("// code", encoding="utf-8")
-    (tmp_path / "style.css").write_text("", encoding="utf-8")
-    monkeypatch.setattr(app_mod, "_assets_dir", lambda: tmp_path)
-
-    assert cli._cmd_selftest(argparse.Namespace()) == 1
-    assert "style.css" in capsys.readouterr().out
+    source = (
+        Path(__file__).resolve().parents[1]
+        / "src" / "winsleep" / "cli.py"
+    ).read_text(encoding="utf-8")
+    assert '"tkinter"' in source, "the self test has to name tkinter"
 
 
 # ---------------------------------------------------------------- the tray
@@ -416,15 +407,15 @@ def test_the_tray_menu_carries_the_hold_entries(monkeypatch):
 def test_every_power_group_has_a_label_in_the_interface() -> None:
     """每个电源设置分组都要有中文标题。
 
-    **这条抓的是一整类 bug，不是一个。** `app.js` 里的 `GROUP_LABELS`
-    曾经用 `SUB_VIDEO` 这种符号名当 key，而设置项带回来的 `row.group`
-    是 Windows 的组 GUID 字符串——两边永远对不上，界面上显示的就是
-    一串裸 GUID，用户看到的是一堆「莫名其妙的 UUID」。
+    **这条抓的是一整类 bug，不是一个。** 分组标题那张表曾经用符号名
+    当 key（`SUB_VIDEO` 这种），而设置项带回来的 `row.group` 是
+    Windows 的组 GUID 字符串——两边永远对不上，界面上显示的就是一串
+    裸 GUID，用户看到的是一堆「莫名其妙的 UUID」。
 
     所以这里直接读两个源文件对账：`powersettings.GROUPS` 里的每个组
-    GUID 都必须能在 `GROUP_LABELS` 里找到。
+    GUID 都必须能在页面里的 `GROUP_LABELS` 找到。
     """
-    import re
+    import ast
     from pathlib import Path
 
     from winsleep.core import powersettings
@@ -432,13 +423,19 @@ def test_every_power_group_has_a_label_in_the_interface() -> None:
     wanted = {group for group, _ in powersettings.GROUPS}
     assert wanted, "GROUPS 是空的，这条测试等于没测"
 
-    app_js = (
+    source = (
         Path(__file__).resolve().parents[1]
-        / "src" / "winsleep" / "gui" / "assets" / "app.js"
+        / "src" / "winsleep" / "ui" / "pages" / "power.py"
     ).read_text(encoding="utf-8")
-    block = re.search(r"const GROUP_LABELS = \{[\s\S]*?\};", app_js)
-    assert block is not None, "app.js 里找不到 GROUP_LABELS"
-    keys = set(re.findall(r"'([0-9a-f-]{36})'\s*:", block.group(0)))
+    tree = ast.parse(source)
+    keys: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and any(
+            isinstance(target, ast.Name) and target.id == "GROUP_LABELS"
+            for target in node.targets
+        ):
+            keys = {key.value for key in node.value.keys if isinstance(key, ast.Constant)}
+    assert keys, "页面里找不到 GROUP_LABELS"
 
     missing = sorted(wanted - keys)
     assert not missing, f"这些分组在界面上没有标题，会显示成裸 GUID：{missing}"

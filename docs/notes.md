@@ -10,10 +10,10 @@
 三个进程，两种会话：
 
 ```
-daemon   session 0   电源计划、规则引擎、保持唤醒、状态纠偏
+daemon   session 0   电源计划、规则引擎、保持唤醒、状态纠偏、定时与唤醒、监控采样
    ↕  回环 TCP，逐行 JSON
-agent    session 1   读真实空闲时间、执行锁屏
-gui      session 1   pywebview 界面（可选）
+agent    session 1   读真实空闲时间、执行锁屏、上报未响应窗口、弹告警
+gui      session 1   Tkinter 界面（可选）
 ```
 
 Windows 的后台服务跑在没有键鼠的会话里。那里的进程**永远看起来是空闲的**——`GetLastInputInfo` 在 session 0 返回一个无意义的巨大值，`GetForegroundWindow` 返回 0，`LockWorkStation` 直接返回 `False`。所以空闲判断和锁屏必须由 agent（session 1）来做，daemon 只负责电源。
@@ -253,11 +253,60 @@ CI 里的做法：证书以 base64 的 PKCS#12 存在 repository secrets 里，�
 - `prefers-reduced-transparency` 时全部退回不透明
 - `prefers-reduced-motion` 时动画换成淡入
 
+## 0.6.0 · 界面换成 Tkinter，功能对齐 macOS 版
+
+### 为什么换掉 pywebview
+
+窗口只是看状态、改设置、点几个按钮，却要带一个 WebView2 运行时、一个 .NET 桥（`pythonnet`）、`clr` 和三个前端文件。代价：
+
+- 包变大，启动要等 WebView2 初始化；
+- 目标机器上 WebView2 缺失或用户数据目录不可写时直接报 `0x80070578`，窗口打不开；
+- 前端逻辑只能靠 node 沙箱测，测的是一份抄出来的实现。
+
+Tkinter 是每个 Windows Python 都带的，不需要额外运行时，PyInstaller 有官方 hook 收 Tcl/Tk。代价是界面没有毛玻璃、没有圆角，只能靠配色和留白做出质感。这个取舍值得。
+
+**本机（macOS）验证不了窗口**：ServBay 的 3.13 和 homebrew 的 3.13/3.14 都没编 `_tkinter`，界面只能在 Windows 机器上跑。测试里凡是需要 Tk 的都 `importorskip`，Windows runner 上一定跑（`test_ui_smoke.py` 逐页构建一次）。
+
+### 对齐的是哪几页
+
+macOS 版侧边栏的结构是分组 + 工具箱。工具箱不做（用户明确不要），其余按「睡眠管理在 Windows 上就是电源计划和防睡眠」这条线落地：
+
+| macOS | Windows 版 | 说明 |
+| --- | --- | --- |
+| 总览 | 总览 | 计划、保持清醒、空闲、服务状态、最近提醒、计划变更 |
+| 完全控制（pmset/特权助手） | 完全控制 | 后台服务已是 SYSTEM，不需要单独的助手 |
+| 电源设置 | 电源设置 | 计划内容编辑走 powrprof，写操作交给 daemon |
+| 定时与唤醒 | 定时与唤醒 | 倒计时睡眠 + 计划任务唤醒（`WakeToRun`） |
+| 自动化 | 自动化 | 规则模型一致（条件 + 动作 + 优先级） |
+| 服务器模式 | 服务器模式 | 一样 |
+| 系统监控 | 系统监控 | psutil 采样，daemon 里跑 |
+| 温度监控 | 温度 | 只能读到显卡；CPU 温度在厂商驱动后面，读不到就明说 |
+| 风扇控制 | 不做 | Windows 没有通用风扇接口 |
+| 告警规则 | 告警规则 | 模型一致，动作只有「提醒」（macOS 也不杀进程） |
+| 未响应应用 | 未响应应用 | `IsHungAppWindow`，agent 里扫 |
+| 外部活动 | 外部活动 | 只能看出「不是本程序改的」，看不出是谁改的 |
+| 快速退出 | 快速退出 | `RegisterHotKey` + psutil 进程树 |
+| 更新 / 卸载 | 更新 / 卸载 | 复用原有实现 |
+| 音频控制、工具箱 | 不做 | 不在侧边栏，属于工具箱范畴 |
+
+### 几个实现上的决定
+
+**告警必须从 agent 弹。** daemon 在 session 0，`MessageBoxW` 那里弹不出来。daemon 把要报的话挂在 `StateServer.pending_notes`，agent 每次 report 顺手取三条，开线程弹一个框；同一个框 45 秒内不重复，防止告警风暴把会话糊住。
+
+**唤醒任务用 XML 注册。** `schtasks /SC ONCE` 没法说「唤醒计算机」。XML 里的 `<WakeToRun>true</WakeToRun>` 才是这个开关，周重复用 `<CalendarTrigger><ScheduleByWeek>`。任务以 SYSTEM 注册，动作是 `winsleep wake`（只写一行日志）。
+
+**监控只在需要时采样。** 没有内置阈值、也没有任何告警规则时整个采样跳过，不白耗 CPU。显卡/温度只有规则里出现这两个指标才去问驱动。
+
+**外部活动只能记「被改了」。** Windows 没有文档化的接口问「是谁设的电源计划」。daemon 每 tick 读一次当前计划，发现不是自己上次设的那个就记一行 `from → to`，来源写「外部程序」。写上具体是谁就是编的。
+
+**快速退出不碰系统进程。** `quickquit.CRITICAL` 里是 explorer、svchost 这些，加上本程序自己的进程号，显式排除；子进程用 psutil 的树走完再杀。
+
 ## 没做的部分
 
 - **没有做工具箱。** 用户明确说不要。
-- **没有做 macOS 版的全部功能。** 只做了空闲切换、游戏检测、服务器模式、规则引擎这几样基础能力。
-- **计划任务安装仍用 `schtasks` / `taskkill`。** 数据获取全部改成了 API，但任务本身的创建和删除还在用命令行——改成 Task Scheduler COM 是更彻底的做法，留待后续。
+- **风扇控制不做。** Windows 上没有通用接口。
+- **CPU 温度只能尽力。** 没有厂商驱动就读不到，界面上写「本机没有可读的温度传感器」。
+- **计划任务安装仍用 `schtasks` / `taskkill`。** 数据获取全部走 API，任务本身的创建和删除还在用命令行——读取一律不解析命令行输出。
 
 
 ## 2026-11-26 · 变异测试移出测试流程

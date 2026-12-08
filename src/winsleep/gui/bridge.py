@@ -174,18 +174,19 @@ class Bridge:
         log.info("settings written to %s", self._config_path)
         return {"ok": True}
 
-    def _daemon_request(self, message: dict[str, Any]) -> dict[str, Any] | None:
+    def _daemon_request(
+        self, message: dict[str, Any], timeout: float | None = None
+    ) -> dict[str, Any] | None:
         """Send one message to the daemon, or ``None`` when it is down."""
+        wait = DAEMON_TIMEOUT_SECONDS if timeout is None else timeout
         try:
             port = int(paths.socket_path().read_text(encoding="utf-8").strip())
         except (OSError, ValueError):
             return None
         try:
-            with socket.create_connection(
-                ("127.0.0.1", port), timeout=DAEMON_TIMEOUT_SECONDS
-            ) as conn:
+            with socket.create_connection(("127.0.0.1", port), timeout=wait) as conn:
                 conn.sendall(json.dumps(message).encode("utf-8") + b"\n")
-                conn.settimeout(DAEMON_TIMEOUT_SECONDS)
+                conn.settimeout(wait)
                 reply = conn.recv(65536)
             if not reply:
                 return None
@@ -202,15 +203,15 @@ class Bridge:
         active = winpower.active_plan()
         plans = winpower.list_plans()
 
-        daemon = self._daemon_request({"kind": "ping"})
+        daemon_ping = self._daemon_request({"kind": "ping"}, timeout=0.8)
 
         # Ask the daemon what it decided and why.  A running daemon that
         # has not decided yet answers ``ok: false``; both "no daemon" and
         # "no decision" end up as ``None`` here, which the window shows as
         # "not decided" instead of inventing a reason.
         intent = None
-        if daemon is not None:
-            answer = self._daemon_request({"kind": "status"})
+        if daemon_ping is not None:
+            answer = self._daemon_request({"kind": "status"}, timeout=1.2)
             if answer is not None and answer.get("ok"):
                 intent = answer
 
@@ -221,10 +222,11 @@ class Bridge:
             "plan_guids": [guid for _, guid in plans],
             "active_plan": active[0] if active else "",
             "active_plan_guid": active[1] if active else "",
-            "daemon_running": daemon is not None,
+            "daemon_running": daemon_ping is not None,
             "idle_seconds": winapi.idle_seconds(),
             "intent": intent,
             "override_remaining": max(0, int(config.keep_awake_until - now)),
+            "sleep_remaining": max(0, int(config.sleep_until - now)),
             "server_now": now,
             "now": time.strftime("%H:%M:%S"),
         }
@@ -551,6 +553,145 @@ class Bridge:
         ok, detail = install.cancel_scheduled_sleep()
         return {"ok": ok, "message": detail}
 
+    def set_sleep_countdown(self, minutes: int) -> dict[str, Any]:
+        """Put the machine to sleep in *minutes*, or cancel with 0.
+
+        The deadline is written into the config, so the daemon does the
+        sleeping: closing the window must not cancel it, and restarting
+        the program must not quietly extend it.
+        """
+        config = self._load()
+        try:
+            wanted = int(minutes)
+        except (TypeError, ValueError):
+            wanted = 0
+        if wanted <= 0:
+            config.sleep_until = 0.0
+            result = self._save(config)
+            return {"ok": result["ok"], "minutes": 0, "message": "已取消"}
+        config.sleep_until = time.time() + wanted * 60
+        result = self._save(config)
+        hours, rest = divmod(wanted, 60)
+        shown = f"{hours} 小时 {rest} 分钟" if hours else f"{rest} 分钟"
+        answer = {"ok": result["ok"], "minutes": wanted, "message": f"{shown}后睡眠"}
+        if not result["ok"]:
+            answer["message"] = result.get("message", "")
+        return answer
+
+    # -- the planned wake-ups ---------------------------------------------
+
+    def add_wake(
+        self,
+        time_text: str,
+        weekdays: list[int] | None = None,
+        date: str = "",
+        note: str = "",
+    ) -> dict[str, Any]:
+        """Add one wake-up and let the daemon register its task.
+
+        The task itself is written by the daemon, which runs as SYSTEM:
+        a task that may wake the machine and runs before anybody logs
+        on cannot be registered by a user-level process.
+        """
+        import uuid
+
+        from ..core.wake import WakeEntry
+
+        entry = WakeEntry(
+            id=uuid.uuid4().hex[:8],
+            time=str(time_text or "").strip(),
+            weekdays=sorted({int(day) for day in (weekdays or [])}),
+            date=str(date or "").strip(),
+            note=str(note or "").strip(),
+            enabled=True,
+        )
+        problem = entry.validate()
+        if problem:
+            return {"ok": False, "message": problem}
+
+        config = self._load()
+        config.wake_entries = [*config.wake_entries, entry]
+        result = self._save(config)
+        if not result["ok"]:
+            return result
+        return {
+            "ok": True,
+            "message": "已保存，后台服务会在 5 秒内登记唤醒任务",
+            "id": entry.id,
+        }
+
+    def remove_wake(self, entry_id: str) -> dict[str, Any]:
+        config = self._load()
+        kept = [entry for entry in config.wake_entries if entry.id != entry_id]
+        if len(kept) == len(config.wake_entries):
+            return {"ok": False, "message": "没有这条唤醒"}
+        config.wake_entries = kept
+        result = self._save(config)
+        return {"ok": result["ok"], "message": "已删除" if result["ok"] else result.get("message", "")}
+
+    def toggle_wake(self, entry_id: str, enabled: bool) -> dict[str, Any]:
+        config = self._load()
+        found = False
+        for entry in config.wake_entries:
+            if entry.id == entry_id:
+                entry.enabled = bool(enabled)
+                found = True
+        if not found:
+            return {"ok": False, "message": "没有这条唤醒"}
+        result = self._save(config)
+        return {
+            "ok": result["ok"],
+            "message": "已启用" if enabled else "已停用",
+        }
+
+    # -- alerts and the window list ---------------------------------------
+
+    def clear_alerts(self) -> dict[str, Any]:
+        """Forget the alerts that fired so far."""
+        reply = self._daemon_request({"kind": "clear_alerts"})
+        if reply is None:
+            return {"ok": False, "message": "后台服务没有在运行"}
+        return {"ok": bool(reply.get("ok")), "message": "已清空"}
+
+    def hung_windows(self) -> dict[str, Any]:
+        """The windows that stopped responding, read in this session.
+
+        The agent reports its own list to the daemon, and this asks the
+        platform directly as well: the page works with the daemon
+        stopped, which is exactly when someone is looking at it.
+        """
+        from ..core import hangwatch
+
+        return {"ok": True, "windows": hangwatch.hung_windows()}
+
+    # -- quick quit --------------------------------------------------------
+
+    def set_quick_quit(self, targets: list[str], hotkey: str) -> dict[str, Any]:
+        """Save the programs and the key, and check the key is usable."""
+        from ..core import quickquit
+
+        try:
+            quickquit.parse_hotkey(hotkey)
+        except ValueError as exc:
+            return {"ok": False, "message": str(exc)}
+        config = self._load()
+        config.quick_quit_targets = tuple(
+            str(name).strip() for name in targets if str(name).strip()
+        )
+        config.quick_quit_hotkey = str(hotkey).strip()
+        result = self._save(config)
+        return {
+            "ok": result["ok"],
+            "message": "已保存" if result["ok"] else result.get("message", ""),
+        }
+
+    def run_quick_quit(self, dry_run: bool = False) -> dict[str, Any]:
+        """End the programs on the list, or say which ones would go."""
+        from ..core import quickquit
+
+        config = self._load()
+        return quickquit.kill_targets(config.quick_quit_targets, dry_run=dry_run)
+
     # -- the processes and the files --------------------------------------
 
     def list_processes(self, wanted: str = "") -> dict[str, Any]:
@@ -588,21 +729,18 @@ class Bridge:
     def pick_file(self, title: str = "") -> dict[str, Any]:
         """Let the user choose a file with the system's own dialog.
 
-        The dialog is opened by the window, so the bridge needs a
-        handle on it.  When there is no window - the program is being
-        driven from a command line - nothing is opened and the answer
-        says so.
+        The dialog belongs to the window, so the bridge needs a handle
+        on it.  When there is no window - the program is being driven
+        from a command line - nothing is opened and the answer says so.
         """
         window = self._window
         if window is None:
             return {"ok": False, "path": "", "message": "没有窗口可以打开文件选择器"}
         try:
-            import webview
+            from tkinter import filedialog  # noqa: PLC0415 - only for the dialog
 
-            chosen = window.create_file_dialog(
-                webview.OPEN_DIALOG,
-                allow_multiple=False,
-                file_types=("所有文件 (*.*)",),
+            chosen = filedialog.askopenfilename(
+                parent=window, title=title or "选择文件"
             )
         except Exception as exc:  # noqa: BLE001 - the dialog can fail
             log.warning("the file dialog failed: %s", exc)
@@ -610,8 +748,7 @@ class Bridge:
 
         if not chosen:
             return {"ok": False, "path": "", "message": "没有选择文件"}
-        first = chosen[0] if isinstance(chosen, list | tuple) else chosen
-        return {"ok": True, "path": str(first)}
+        return {"ok": True, "path": str(chosen)}
 
     def attach_window(self, window: Any) -> None:
         """Remember the window, so the file dialog can be opened."""

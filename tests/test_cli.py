@@ -15,6 +15,9 @@ class TestTheSelfTest:
     """The self test is the guard against an incomplete bundle."""
 
     def test_it_passes_when_everything_is_there(self, monkeypatch, capsys):
+        # The window is Tkinter, and this machine (a Linux runner from
+        # an action, or a Python built without Tk) may not have it.
+        pytest.importorskip("tkinter")
         assert cli._cmd_selftest(None) == 0
         assert "everything" in capsys.readouterr().out
 
@@ -24,8 +27,8 @@ class TestTheSelfTest:
         real_import = importlib.import_module
 
         def fake_import(name, *args, **kwargs):
-            if name == "webview":
-                raise ImportError("no module named 'webview'")
+            if name == "psutil":
+                raise ImportError("no module named 'psutil'")
             return real_import(name, *args, **kwargs)
 
         monkeypatch.setattr(importlib, "import_module", fake_import)
@@ -33,7 +36,7 @@ class TestTheSelfTest:
         assert cli._cmd_selftest(None) == 1
         out = capsys.readouterr().out
         assert "missing" in out
-        assert "webview" in out
+        assert "psutil" in out
 
     def test_it_names_every_missing_module(self, monkeypatch, capsys):
         import importlib
@@ -41,7 +44,7 @@ class TestTheSelfTest:
         real_import = importlib.import_module
 
         def fake_import(name, *args, **kwargs):
-            if name in ("webview", "psutil"):
+            if name in ("winsleep.ui.app", "psutil"):
                 raise ImportError(f"no module named {name}")
             return real_import(name, *args, **kwargs)
 
@@ -49,7 +52,7 @@ class TestTheSelfTest:
 
         assert cli._cmd_selftest(None) == 1
         out = capsys.readouterr().out
-        assert "webview" in out
+        assert "winsleep.ui.app" in out
         assert "psutil" in out
 
 

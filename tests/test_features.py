@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import datetime as dt
 import json
-import pathlib
 
 import pytest
 
@@ -382,26 +381,31 @@ def test_the_bridge_says_so_when_there_is_no_window():
 
 
 def test_the_interface_javascript_passes_its_own_checks():
-    """The front end has its own test script.
+    """The interface is Tkinter now, so this pins its shape instead.
 
-    It runs the real code out of app.js in a node sandbox, so a change
-    in the interface that breaks the rules is caught here.
+    Every page in the sidebar has to exist in the registry and carry a
+    title; a missing one is a blank rectangle where the window expects
+    a page.  The test reads the registry rather than opening a window,
+    a window, because a test machine has no display.
     """
-    import shutil
-    import subprocess
-
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("node is not installed")
-
-    script = pathlib.Path(__file__).resolve().parent.parent / "scripts" / "check-gui-js.mjs"
-    result = subprocess.run(
-        [node, str(script)],
-        capture_output=True,
-        text=True,
-        check=False,
+    pytest.importorskip(
+        "tkinter",
+        reason="this Python was built without Tk; the Windows runner has it",
     )
-    assert result.returncode == 0, result.stdout + result.stderr
+    from winsleep.ui.pages import PAGES, SIDEBAR
+
+    assert PAGES, "the page registry is empty"
+    seen: set[str] = set()
+    for group, keys in SIDEBAR:
+        assert group, "a sidebar group has no title"
+        assert len(keys) <= 6, f"{group} has {len(keys)} entries; the sidebar gets long"
+        for key in keys:
+            assert key in PAGES, f"the sidebar names a page that does not exist: {key}"
+            assert key not in seen, f"the page {key} is in the sidebar twice"
+            seen.add(key)
+    for key, page in PAGES.items():
+        assert page.key == key, f"{page.__name__}.key says {page.key}, the registry says {key}"
+        assert page.title, f"{page.__name__} has no title"
 
 
 # ------------------------------------------------------------ the doctor
@@ -421,7 +425,7 @@ def test_the_doctor_says_what_is_missing(monkeypatch, capsys):
         lambda: {"installed": False, "running": False, "agent_running": False},
     )
 
-    def no_daemon(_self, _message):
+    def no_daemon(_self, _message, **_kwargs):
         return None
 
     monkeypatch.setattr("winsleep.gui.bridge.Bridge._daemon_request", no_daemon)
@@ -443,7 +447,7 @@ def test_the_doctor_is_happy_when_everything_is_in_place(monkeypatch, capsys):
     )
     monkeypatch.setattr(
         "winsleep.gui.bridge.Bridge._daemon_request",
-        lambda self, message: {"ok": True, "kind": "pong"},
+        lambda self, message, **_kwargs: {"ok": True, "kind": "pong"},
     )
 
     assert cli._cmd_doctor(None) == 0

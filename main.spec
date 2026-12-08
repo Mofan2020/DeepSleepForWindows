@@ -11,6 +11,10 @@ longer and the program needs a writable temporary directory.  Both are
 acceptable for a tool that runs in the background and is started once
 per logon.
 
+The window is Tkinter, which PyInstaller collects through its own hook:
+Tcl/Tk is a native library and its script files have to be carried as
+data.  No web view, so no browser runtime and no .NET bridge.
+
 Run it with:
 
     pyinstaller --clean --noconfirm main.spec
@@ -21,27 +25,6 @@ from pathlib import Path
 PROJECT_ROOT = Path(SPECPATH).resolve()
 
 block_cipher = None
-
-
-def _webview_modules():
-    """Every module of pywebview, including the ones it imports late.
-
-    pywebview picks its platform backend at runtime, so the backend
-    modules are never imported by the code that PyInstaller can see.
-    Without them the bundle starts and then says "no module named
-    webview", which is exactly what a missing hidden import looks like
-    from the outside.
-    """
-    try:
-        from PyInstaller.utils.hooks import collect_submodules
-    except ImportError:
-        return ["webview"]
-    modules = collect_submodules("webview")
-    # pythonnet is what the Windows backend talks to the .NET runtime
-    # through; it is loaded by name at runtime as well.
-    return sorted(set(modules) | {"webview", "clr"})
-
-import os
 
 # Conda environment - need to include its Library/bin DLLs
 conda_bin = Path(r"D:\skyc8266\dev\env\anaconda3\Library\bin")
@@ -55,15 +38,15 @@ a = Analysis(
     pathex=[str(PROJECT_ROOT / "src")],
     binaries=conda_binaries,
     datas=[
+        # The icons of the window and of the notification area.
         (str(PROJECT_ROOT / "src" / "winsleep" / "gui" / "assets"),
          "winsleep/gui/assets"),
-        # The icon of the notification area.  Without it the tray has
-        # to draw one, which works but looks worse.
         (str(PROJECT_ROOT / "assets" / "icon.png"),
          "winsleep/gui/assets"),
     ],
-    hiddenimports=_webview_modules() + [
+    hiddenimports=[
         "winsleep.core.winapi",
+        "winsleep.ui.app",
         "psutil",
         # The notification area icon.  pystray picks its backend at
         # runtime, so the modules are never imported by the code that
@@ -77,15 +60,14 @@ a = Analysis(
     hooksconfig={},
     runtime_hooks=[],
     excludes=[
-        # The GUI does not use Qt or GTK; pywebview picks the Windows
-        # backend on its own.  Leaving these out keeps the bundle small.
+        # Nothing here uses these; leaving them out keeps the bundle
+        # small.  tkinter must NOT be on this list - it is the window.
         "PyQt5",
         "PyQt6",
         "PySide2",
         "PySide6",
         "gtk3",
         "wx",
-        "tkinter",
         "matplotlib",
         "numpy",
         # Pillow must NOT be excluded here.  The tray icon is drawn

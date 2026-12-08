@@ -7,8 +7,8 @@
 ![License](https://img.shields.io/badge/License-MIT-yellow.svg)
 ![Release](https://img.shields.io/badge/release/Mofan2020/DeepSleepForWindows)
 
-- **版本**：0.3.1
-- **语言**：Python 3.11+，pywebview
+- **版本**：0.6.0
+- **语言**：Python 3.11+，Tkinter
 - **协议**：MIT
 
 [English](./README.md) · [Releases](https://github.com/Mofan2020/DeepSleepForWindows/releases)
@@ -19,31 +19,54 @@ Windows 自带的电源设置面板和 `powercfg` 命令行都回答不了大家
 
 DeepSleep For Windows 替你做这件事，还允许你在这基础上写自己的规则。
 
-- **按空闲切换电源计划** —— 超过 N 分钟没有键盘或鼠标动作、并且 CPU 占用低于阈值时，切换到安静的电源计划；回来后立刻切回。
-- **游戏检测** —— 游戏进程在跑时保持高性能计划，并让机器不休眠。
-- **服务器模式** —— 持续防睡眠，空闲一段时间后自动锁屏。
-- **自动化规则** —— 把空闲时长、CPU 占用、进程是否运行、时间段、星期几组合起来，全部成立时执行动作。
-- **后台常驻** —— 两个计划任务，一个跑守护进程，一个跑在用户会话里，随时关窗口都不影响。装、启、停都能在窗口里点。
-- **自己的电源计划** —— 复制一个计划，改它里面的内容：多久关显示、多久睡觉、多久休眠、处理器最低降到多少。内置计划还能一键恢复到 Windows 出厂时的设置。
-- **两套现成的计划** —— 「DSForWin 最节能」和「DSForWin 最高性能」，从「平衡」复制一份再改出来，需要的时候一键创建。
-- **显卡专项省电** —— 把显卡偏好设成省电或最高性能，顺便看驱动报上来的负载。
-- **要窗口的话也有** —— 一个 pywebview 小界面，看状态、改设置、管规则。
-- **实时看日志** —— 日志边写边看，按行数或按天数裁剪，也能直接清空。
-- **不碍事** —— 通知区域常驻一个小图标，程序同时只跑一个。
-- **会自己更新** —— 从 GitHub release 下载新版本，校验后替换自己，任务跟着指向新文件，然后重新启动。程序换了位置也不会被落在后面。
+- **按空闲切换电源计划**：超过 N 分钟没有键盘或鼠标动作、并且 CPU 占用低于阈值时，切换到安静的电源计划；回来后立刻切回。
+- **保持清醒**：整机不睡，屏幕可以一起保持点亮。要么一直保持到手动关掉，要么保持指定分钟数、到点自己结束。
+- **游戏检测**：游戏进程在跑时保持高性能计划，并让机器不休眠。
+- **服务器模式**：持续防睡眠，空闲一段时间后自动锁屏。
+- **定时与唤醒**：按钟点睡、按分钟倒计时睡；在指定星期几的某个时间唤醒机器。唤醒靠计划任务里的「唤醒计算机运行此任务」。
+- **自动化规则**：把空闲时长、CPU 占用、进程是否运行、时间段、星期几组合起来，全部成立时执行动作。
+- **系统监控**：CPU、内存、磁盘、显卡占用和占内存最多的进程，带最近一分钟的曲线。
+- **告警规则**：CPU、内存、磁盘、单进程内存、温度都可以设阈值，超过并持续一段时间才提醒。只提醒，不动你的进程。
+- **未响应应用**：Windows 判定没有响应的窗口，列出来并且可以结束。
+- **外部活动**：记下每一次不是本程序做的电源计划改动，「谁一直在改我的计划」有据可查。
+- **快速退出**：一个快捷键结束列表里的程序连同子进程。名单自己定，系统进程永远不在里面。
+- **后台常驻**：三个计划任务，守护进程、用户会话里的代理、托盘图标，关窗口照样工作。装、启、停都能在窗口里点。
+- **自己的电源计划**：复制一个计划，改它里面的内容：多久关显示、多久睡觉、多久休眠、处理器最低降到多少。内置计划还能一键恢复成 Windows 出厂设置。
+- **两套现成的计划**：「DSForWin 最节能」和「DSForWin 最高性能」，从「平衡」复制一份再改出来。
+- **显卡专项省电**：把显卡偏好设成省电或最高性能，顺便看驱动报上来的负载。
+- **窗口用 Tkinter**：左边分组、右边一页一件事。不要浏览器运行时，不要 .NET，Tk 是 Windows 上每个 Python 都自带的东西。
+- **实时看日志**：日志边写边看，按行数或按天数裁剪，也能直接清空。
+- **不碍事**：通知区域常驻一个小图标，程序同时只跑一个。
+- **会自己更新**：从 GitHub release 下载新版本，校验后替换自己，任务跟着指向新文件，然后重新启动。
+
+温度和风扇这两页会说实话。Windows 没有统一的 CPU 温度接口（笔记本传感器在厂商驱动后面），温度页能读到什么显示什么，读不到就写读不到。风扇控制 Windows 上根本没有通用做法，归厂商的嵌入式控制器管，所以不提供。
 
 ## 工作原理
 
 Windows 的后台服务运行在没有键盘也没有鼠标的会话里。那里的进程无法判断有没有人在电脑前 —— 它看起来永远是空闲的。所以 DeepSleep For Windows 分成两半：
 
 ```
-DeepSleepForWindows daemon    session 0    电源计划、规则、保持唤醒
+DeepSleepForWindows daemon    session 0    电源计划、规则、保持唤醒、定时
       ▲                                          （回环 TCP，逐行 JSON）
       ▼
-DeepSleepForWindows agent     session 1    读真实空闲时间、锁屏
+DeepSleepForWindows agent     session 1    读真实空闲时间、锁屏、报未响应窗口、弹提醒
+DeepSleepForWindows.exe       会话 1       Tkinter 窗口（可选）
 ```
 
 agent 是唯一和 Win32 API 打交道的地方。规则引擎、配置存储、电源计划处理全是普通 Python。系统数据来自 Windows API、注册表或 `psutil`，**从不解析命令行的输出** —— 那是本地化的，在德国机器上和在中国机器上读出来的东西不一样。没有 pywin32，没有 .NET，没有 PowerShell。
+
+## 窗口
+
+一个侧边栏，一次一页：
+
+| 分组 | 页面 |
+| --- | --- |
+| 保持清醒 | 总览 · 完全控制 · 电源设置 |
+| 计划 | 定时与唤醒 · 自动化 · 服务器模式 |
+| 系统 | 系统监控 · 告警规则 · 温度 · 未响应应用 · 外部活动 · 快速退出 |
+| 维护 | 更新 · 运行日志 · 微软遥测 · 卸载 |
+
+关窗口只是收进通知区域，程序照常管理机器。要退出用托盘菜单。
 
 ## 安装
 
@@ -84,6 +107,7 @@ DeepSleepForWindows switch "平衡"        立刻切换电源计划
 DeepSleepForWindows lock                 立刻锁屏
 DeepSleepForWindows hold 30              接下来 30 分钟不睡（off 取消）
 DeepSleepForWindows sleep [--hibernate]  立刻让机器睡觉
+DeepSleepForWindows wake                 定时唤醒任务的动作，只记一行日志
 DeepSleepForWindows update          检查新版本并安装
 DeepSleepForWindows doctor               检查装得对不对
 DeepSleepForWindows selftest             检查打包文件完整
@@ -107,6 +131,19 @@ DeepSleepForWindows uninstall            移除计划任务
   "server_lock_seconds": 300,
   "keep_awake": false,
   "rules": [],
+  "display_keep_awake": false,
+  "sleep_until": 0.0,
+  "monitor_enabled": false,
+  "monitor_cpu_percent": 85.0,
+  "monitor_ram_percent": 90.0,
+  "monitor_disk_percent": 90.0,
+  "monitor_hold_seconds": 60,
+  "monitor_process_ram_mb": 4096,
+  "alert_rules": [],
+  "wake_entries": [],
+  "quick_quit_targets": [],
+  "quick_quit_hotkey": "Ctrl+Alt+Q",
+  "last_page": "dashboard",
   "log_max_lines": 0,
   "log_max_age_days": 0.0,
   "keep_awake_until": 0.0,

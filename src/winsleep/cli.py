@@ -187,7 +187,7 @@ def _open_window() -> int:
     other way to find out what happened.
     """
     try:
-        from .gui.app import run
+        from .ui.app import run
 
         return run()
     except Exception as exc:  # noqa: BLE001 - the user has to be told
@@ -367,6 +367,19 @@ def _cmd_switch(args: argparse.Namespace) -> int:
     return 0 if ok else 1
 
 
+def _cmd_wake(_args: argparse.Namespace) -> int:
+    """The action of a planned wake-up task.
+
+    Waking is done by the scheduler (``WakeToRun``); by the time this
+    runs the machine is already awake.  All that is left is a line in
+    the log, so "why did the machine wake at 07:30" has an answer.
+    """
+    log = logging.getLogger("winsleep.cli")
+    log.info("a planned wake-up fired")
+    logging.shutdown()
+    return 0
+
+
 def _cmd_sleep(args: argparse.Namespace) -> int:
     """Put the machine to sleep now.
 
@@ -441,7 +454,8 @@ def _cmd_selftest(_args: argparse.Namespace) -> int:
     import importlib
 
     wanted = [
-        "webview",
+        "tkinter",
+        "tkinter.ttk",
         "psutil",
         "winsleep.core.winapi",
         "winsleep.core.winpower",
@@ -454,11 +468,13 @@ def _cmd_selftest(_args: argparse.Namespace) -> int:
         "winsleep.core.planrestore",
         "winsleep.core.single",
         "winsleep.core.tray",
+        "winsleep.core.monitor",
+        "winsleep.core.hangwatch",
+        "winsleep.core.quickquit",
+        "winsleep.core.wake",
+        "winsleep.ui.app",
     ]
     if sys.platform == "win32":
-        # The Windows backend is loaded by name at runtime.
-        wanted.append("webview.platforms.winforms")
-        wanted.append("clr")
         # The notification area icon needs these as well.
         wanted.append("pystray")
         wanted.append("pystray._win32")
@@ -476,21 +492,14 @@ def _cmd_selftest(_args: argparse.Namespace) -> int:
             print(f"  - {name}")
         return 1
 
-    # The window is three files that the build has to carry.  If one of
-    # them is missing the window opens blank or does not open at all,
-    # and nothing in the log says which file was not there.
+    # The tray icon is a file the build has to carry.  A blank icon is
+    # not a failure - one is drawn instead - but a missing file means
+    # the build forgot its data, which is worth knowing.
     from .gui.app import _assets_dir
 
     assets = _assets_dir()
-    interface_files = ["index.html", "app.js", "style.css"]
-    absent = [
-        name for name in interface_files
-        if not (assets / name).is_file() or (assets / name).stat().st_size == 0
-    ]
-    if absent:
-        print("these interface files are missing from the bundle:")
-        for name in absent:
-            print(f"  - {assets / name}")
+    if not assets.is_dir():
+        print(f"the asset directory is missing from the bundle: {assets}")
         return 1
 
     # A module that imports is not the same as a module that works.
@@ -784,6 +793,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="how long, in minutes; leave out or say off to cancel",
     )
     hold.set_defaults(func=_cmd_hold)
+
+    sub.add_parser(
+        "wake",
+        help="run when a planned wake-up fires (does nothing else)",
+    ).set_defaults(func=_cmd_wake)
 
     sub.add_parser(
         "telemetry-off", help="turn the Microsoft telemetry off"

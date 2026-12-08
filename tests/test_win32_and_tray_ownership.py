@@ -150,34 +150,35 @@ def test_the_icon_lives_in_the_window_process(monkeypatch) -> None:
 
 
 def test_closing_the_window_hides_it_instead_of_ending_the_program() -> None:
-    """关窗口只是收起来。返回 False 才会取消关闭（None 不算）。"""
+    """关窗口只是收起来：图标还在，点一下就能回来。"""
+    from winsleep.ui.startup import close_window
 
-    class _Window:
-        def __init__(self) -> None:
-            self.hidden = 0
+    calls: list[str] = []
 
-        def hide(self) -> None:
-            self.hidden += 1
+    action = close_window(
+        True,
+        hide=lambda: calls.append("hide"),
+        quit_app=lambda: calls.append("quit"),
+    )
 
-    from winsleep.gui.app import make_close_handler
-
-    window = _Window()
-    handler = make_close_handler(window)
-
-    assert handler() is False, "返回 False 才会取消关闭"
-    assert window.hidden == 1
+    assert action == "hidden"
+    assert calls == ["hide"], "有图标时不能把程序关掉"
 
 
-def test_closing_still_closes_when_the_window_cannot_be_hidden() -> None:
-    """藏不起来就让它关掉——别留一个既没窗口又没图标的进程。"""
+def test_closing_without_an_icon_ends_the_program() -> None:
+    """没有图标就留一个看不见的进程——宁可关掉。"""
+    from winsleep.ui.startup import close_window
 
-    class _Window:
-        def hide(self) -> None:
-            raise RuntimeError("no window")
+    calls: list[str] = []
 
-    from winsleep.gui.app import make_close_handler
+    action = close_window(
+        False,
+        hide=lambda: calls.append("hide"),
+        quit_app=lambda: calls.append("quit"),
+    )
 
-    assert make_close_handler(_Window())() is True
+    assert action == "quit"
+    assert calls == ["quit"]
 
 
 def test_the_tray_command_opens_the_window(monkeypatch) -> None:
