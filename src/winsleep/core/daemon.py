@@ -798,16 +798,12 @@ class Daemon:
         self._sync_wake_entries(config)
 
     def _run_monitor(self, config: config_mod.Config) -> None:
-        """Sample the machine and let the alert rules look at it."""
-        rules = list(config.alert_rules) + alerts_mod.implicit_rules(
-            config.monitor_enabled,
-            config.monitor_cpu_percent,
-            config.monitor_ram_percent,
-            config.monitor_disk_percent,
-            config.monitor_hold_seconds,
-            config.monitor_process_ram_mb,
-        )
-        if not rules:
+        """采样，必要时让告警规则看一眼。
+
+        采样和告警是两件事：打开监控只是把数字采下来给人看，不代表要收
+        提醒；告警必须建立在监控之上，因为规则要读的就是这份采样。
+        """
+        if not config.monitor_enabled:
             return
 
         now = time.time()
@@ -815,8 +811,21 @@ class Daemon:
             return
         self._last_sample = now
 
+        rules = []
+        if config.alerts_enabled:
+            rules = list(config.alert_rules) + alerts_mod.implicit_rules(
+                True,
+                config.monitor_cpu_percent,
+                config.monitor_ram_percent,
+                config.monitor_disk_percent,
+                config.monitor_hold_seconds,
+                config.monitor_process_ram_mb,
+            )
+
         needs_gpu = any(rule.metric in ("gpu", "temp") for rule in rules)
-        reading = self._monitor.tick(include_gpu=needs_gpu)
+        reading = self._monitor.tick(include_gpu=needs_gpu, include_power=True)
+        if not rules:
+            return
         for alert in self._alert_engine.evaluate(reading, rules, now=now):
             log.warning("alert: %s", alert["text"])
             self._recent_alerts.append(alert)

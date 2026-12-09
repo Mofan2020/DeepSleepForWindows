@@ -37,7 +37,9 @@ keep-awake requests - the same shape, Windows' own machinery.
   "wake the computer to run this task" set.
 - **Automation rules** - combine idle time, CPU load, a running process, a time
   window or a weekday, and run an action when they all hold.
-- **System monitor** - CPU, memory, disk, GPU load and the biggest processes, with
+- **System monitor** - CPU, memory, disk, GPU load, the biggest processes, and on laptops the
+  discharge rate turned into watts (a desktop has no battery, so there is no number to show);
+  with
   graphs that keep the last minute.
 - **Alert rules** - your own thresholds on CPU, memory, disk, a single process or
   the temperature, with a hold time. An alert only tells you; nothing is killed.

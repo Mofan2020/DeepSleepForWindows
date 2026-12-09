@@ -30,6 +30,16 @@ class MonitorPage(Page):
 
     def build(self) -> None:
         live = self.card("实时", "由后台服务每 5 秒采一次；窗口关掉也照样记")
+
+        row = tk.Frame(live.body, bg=COLORS["card"])
+        row.pack(fill="x", pady=(0, 12))
+        kit.label(row, "打开监控", size=10).pack(side="left")
+        kit.sub(row, "只采样，不提醒；提醒在「告警规则」里单独打开").pack(
+            side="left", padx=(10, 0)
+        )
+        self.monitor_switch = kit.Switch(row, False, self._toggle_monitor)
+        self.monitor_switch.pack(side="right")
+
         self.spark = kit.Sparkline(live.body, width=760, height=90)
         self.spark.pack(fill="x")
 
@@ -64,72 +74,38 @@ class MonitorPage(Page):
         )
         self.table._frame.pack(fill="x")  # type: ignore[attr-defined]
 
-        thresholds = self.card("内置阈值", "超过阈值并持续一段时间才提醒，不会一抖就响")
-        row = tk.Frame(thresholds.body, bg=COLORS["card"])
-        row.pack(fill="x")
-        kit.label(row, "开启监控", size=10).pack(side="left")
-        self.monitor_switch = kit.Switch(row, False, self._toggle_monitor)
-        self.monitor_switch.pack(side="right")
-
-        fields = tk.Frame(thresholds.body, bg=COLORS["card"])
-        fields.pack(fill="x", pady=(10, 0))
-        self._entries: dict[str, tk.Entry] = {}
-        for index, (key, title, unit) in enumerate(
-            (
-                ("monitor_cpu_percent", "CPU 高于", "%"),
-                ("monitor_ram_percent", "内存高于", "%"),
-                ("monitor_disk_percent", "磁盘高于", "%"),
-                ("monitor_hold_seconds", "持续", "秒"),
-                ("monitor_process_ram_mb", "单进程内存高于", "MB"),
-            )
-        ):
-            row_index, column = divmod(index, 3)
-            cell = tk.Frame(fields, bg=COLORS["card"])
-            cell.grid(row=row_index, column=column, sticky="w", padx=(0, 20), pady=4)
-            kit.sub(cell, title).pack(side="left")
-            entry = kit.entry(cell, "", width=7)
-            entry.pack(side="left", padx=6)
-            kit.sub(cell, unit).pack(side="left")
-            self._entries[key] = entry
-
-        kit.Button(thresholds.body, "保存阈值", self._save_thresholds, kind="primary").pack(
-            anchor="w", pady=(10, 0)
-        )
+        power = self.card("功耗", "整机功耗只有一个来源：电池的放电速率")
+        self.power_text = kit.label(power.body, "—", size=12, weight="bold")
+        self.power_text.pack(anchor="w")
+        self.power_note = kit.sub(power.body, "", wrap=760)
+        self.power_note.pack(anchor="w", pady=(6, 0))
 
     def _toggle_monitor(self, value: bool) -> None:
         self.save(monitor_enabled=bool(value))
         self.app.refresh_now()
 
-    def _save_thresholds(self) -> None:
-        fields: dict[str, Any] = {}
-        for key, entry in self._entries.items():
-            text = entry.get().strip()
-            if not text:
-                continue
-            try:
-                number = float(text)
-            except ValueError:
-                self.notify(f"{key} 要填数字", "bad")
-                return
-            fields[key] = int(number) if key in ("monitor_hold_seconds", "monitor_process_ram_mb") else number
-        self.save(**fields)
-        self.notify("已保存")
-
     def refresh(self, state: dict[str, Any]) -> None:
         config = self.config
-        self.monitor_switch.set(bool(config.get("monitor_enabled")))
-        for key, entry in self._entries.items():
-            if entry.focus_get() is entry:
-                continue
-            value = config.get(key)
-            if value is None:
-                continue
-            entry.delete(0, "end")
-            entry.insert(0, f"{value:g}" if isinstance(value, float) else str(value))
+        monitor_on = bool(config.get("monitor_enabled"))
+        self.monitor_switch.set(monitor_on)
 
         monitor = self.intent.get("monitor") or {}
+
+        if not monitor_on:
+            self.summary.configure(text="监控没有打开：上面那个开关打开之后，后台每 5 秒采一次。")
+            for key in ("cpu", "ram", "disk", "gpu"):
+                self._meters[key].set(None)
+                self._values[key].configure(text="—")
+            self.spark.set_points([])
+            self.table.delete(*self.table.get_children())
+            self.power_text.configure(text="—")
+            self.power_note.configure(text="监控打开之后这里才有数字。")
+            return
+
         if not monitor:
             self.summary.configure(text="后台服务还没有采到数据。它没在运行时这一页是空的。")
+            self.power_text.configure(text="—")
+            self.power_note.configure(text="")
             return
 
         for key in ("cpu", "ram", "disk", "gpu"):
@@ -143,6 +119,15 @@ class MonitorPage(Page):
 
         history = self.intent.get("monitor_history") or []
         self.spark.set_points(history)
+
+        watts = monitor.get("power_watts")
+        note = str(monitor.get("power_note") or "")
+        if isinstance(watts, int | float) and watts > 0:
+            self.power_text.configure(text=f"{watts:g} W")
+            self.power_note.configure(text=note or "电池放电速率换算")
+        else:
+            self.power_text.configure(text="读不到")
+            self.power_note.configure(text=note)
 
         total = monitor.get("ram_total_gb")
         count = monitor.get("process_count")
@@ -173,6 +158,41 @@ class AlertsPage(Page):
     group = "系统"
 
     def build(self) -> None:
+        gate = self.card("告警开关", "告警要读监控的数据，所以监控没打开时这里不可用")
+        row = tk.Frame(gate.body, bg=COLORS["card"])
+        row.pack(fill="x")
+        kit.label(row, "打开告警", size=10).pack(side="left")
+        self.alerts_switch = kit.Switch(row, False, self._toggle_alerts)
+        self.alerts_switch.pack(side="right")
+        self.gate_note = kit.tip(gate.body, "", wrap=760)
+        self.gate_note.pack(anchor="w", pady=(8, 0))
+
+        thresholds = self.card("内置阈值", "超过阈值并持续一段时间才提醒，不会一抖就响")
+        fields = tk.Frame(thresholds.body, bg=COLORS["card"])
+        fields.pack(fill="x")
+        self._entries: dict[str, tk.Entry] = {}
+        for index, (key, title, unit) in enumerate(
+            (
+                ("monitor_cpu_percent", "CPU 高于", "%"),
+                ("monitor_ram_percent", "内存高于", "%"),
+                ("monitor_disk_percent", "磁盘高于", "%"),
+                ("monitor_hold_seconds", "持续", "秒"),
+                ("monitor_process_ram_mb", "单进程内存高于", "MB"),
+            )
+        ):
+            row_index, column = divmod(index, 3)
+            cell = tk.Frame(fields, bg=COLORS["card"])
+            cell.grid(row=row_index, column=column, sticky="w", padx=(0, 20), pady=4)
+            kit.sub(cell, title).pack(side="left")
+            entry = kit.entry(cell, "", width=7)
+            entry.pack(side="left", padx=6)
+            kit.sub(cell, unit).pack(side="left")
+            self._entries[key] = entry
+
+        kit.Button(thresholds.body, "保存阈值", self._save_thresholds, kind="primary").pack(
+            anchor="w", pady=(10, 0)
+        )
+
         rules = self.card("你的规则")
         self.rule_list = tk.Frame(rules.body, bg=COLORS["card"])
         self.rule_list.pack(fill="x")
@@ -212,6 +232,43 @@ class AlertsPage(Page):
         self.recent_text = kit.label(recent.body, "还没有告警。", tone="sub", size=9, wrap=780)
         self.recent_text.pack(anchor="w", fill="x")
         kit.Button(recent.body, "清空", self._clear, kind="quiet").pack(anchor="w", pady=(10, 0))
+
+    def _toggle_alerts(self, value: bool) -> None:
+        """开关告警。
+
+        打开告警之前要有监控：规则读的就是采样，没有采样的时候「打开告警」
+        只是一句话，什么也不会发生，那比关着更让人糊涂。
+        """
+        if value and not self.config.get("monitor_enabled"):
+            self.alerts_switch.set(False)
+            self.notify("先到「系统监控」把监控打开，告警要读它的数据", "bad")
+            return
+        result = self.save(alerts_enabled=bool(value))
+        if not result.get("ok"):
+            self.notify(result.get("message", "没保存"), "bad")
+        self.app.refresh_now()
+
+    def _save_thresholds(self) -> None:
+        fields: dict[str, Any] = {}
+        for key, entry in self._entries.items():
+            text = entry.get().strip()
+            if not text:
+                continue
+            try:
+                number = float(text)
+            except ValueError:
+                self.notify(f"{key} 要填数字", "bad")
+                return
+            fields[key] = (
+                int(number)
+                if key in ("monitor_hold_seconds", "monitor_process_ram_mb")
+                else number
+            )
+        result = self.save(**fields)
+        if result.get("ok"):
+            self.notify("已保存", "good")
+        else:
+            self.notify(result.get("message", "没保存"), "bad")
 
     def _add(self) -> None:
         name = self.name.get().strip()
@@ -255,6 +312,32 @@ class AlertsPage(Page):
         self.app.refresh_now()
 
     def refresh(self, state: dict[str, Any]) -> None:
+        config = self.config
+        monitor_on = bool(config.get("monitor_enabled"))
+        alerts_on = bool(config.get("alerts_enabled"))
+        if getattr(self, "_gate", None) != (monitor_on, alerts_on):
+            self._gate = (monitor_on, alerts_on)
+            self.alerts_switch.set(alerts_on and monitor_on)
+            self.alerts_switch.set_enabled(monitor_on)
+            if not monitor_on:
+                text = (
+                    "监控没在跑：告警规则读的就是监控的数据，所以这里先停着。"
+                    "先到「系统监控」把监控打开。"
+                )
+            elif not alerts_on:
+                text = "监控在跑，但告警是关的：只记数字，不提醒。"
+            else:
+                text = "告警开着：超过阈值并持续一段时间才提醒，只弹提示，不动你的进程。"
+            self.gate_note.configure(text=text)
+        for key, entry in self._entries.items():
+            if entry.focus_get() is entry:
+                continue
+            value = config.get(key)
+            if value is None:
+                continue
+            entry.delete(0, "end")
+            entry.insert(0, f"{value:g}" if isinstance(value, float) else str(value))
+
         rules = list(self.config.get("alert_rules") or [])
         signature = tuple((rule.get("name"), rule.get("threshold")) for rule in rules)
         if getattr(self, "_signature", None) != signature:
@@ -315,20 +398,38 @@ class ThermalPage(Page):
         self.note.pack(anchor="w", pady=(10, 0))
         self.note.configure(
             text=(
-                "Windows 没有统一的 CPU 温度接口：笔记本的主板和风扇由厂商的嵌入式控制器管，"
-                "读数要通过厂商驱动，各家的做法都不一样。可读取的只有显卡，"
-                "而且要有 NVIDIA 驱动。macOS 版能读 SoC、电池和硬盘，是因为苹果把这几条"
-                "接口做进了系统；Windows 上照抄不了，所以这里不造数字。"
+                "Windows 没有统一的温度接口，这里能试的是两条：NVIDIA 驱动报的显卡温度，"
+                "和主板通过 ACPI 暴露的热区（有没有、叫什么名，各机型不一样，有的还需要"
+                "管理员权限）。读不到就写读不到，不造数字。"
+                "CPU 核心温度在多数机器上只能靠厂商驱动或第三方内核驱动拿，本程序不装驱动。"
             )
         )
         kit.Button(card.body, "重新读取", self.app.refresh_now, kind="ghost").pack(
             anchor="w", pady=(10, 0)
         )
 
+        power = self.card("功耗")
+        self.power_text = kit.label(power.body, "—", size=12, weight="bold")
+        self.power_text.pack(anchor="w")
+        self.power_note = kit.sub(power.body, "", wrap=760)
+        self.power_note.pack(anchor="w", pady=(6, 0))
+
     def refresh(self, state: dict[str, Any]) -> None:
+        monitor = self.intent.get("monitor") or {}
+        watts = monitor.get("power_watts")
+        if isinstance(watts, int | float) and watts > 0:
+            self.power_text.configure(text=f"{watts:g} W")
+        else:
+            self.power_text.configure(text="读不到")
+        self.power_note.configure(
+            text=str(
+                monitor.get("power_note")
+                or "打开「系统监控」之后这里才有数字。"
+            )
+        )
+
         for child in self.sensors.winfo_children():
             child.destroy()
-        monitor = self.intent.get("monitor") or {}
         temperatures = monitor.get("temperatures") or {}
         if not temperatures:
             kit.label(self.sensors, "本机没有可读的温度传感器", tone="warn", size=11).pack(anchor="w")

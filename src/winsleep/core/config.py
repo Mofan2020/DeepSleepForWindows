@@ -68,8 +68,13 @@ class Config:
     #: than a minute count, for the same reason as ``keep_awake_until``.
     sleep_until: float = 0.0
 
-    #: The system monitor and its built-in thresholds.
+    #: 采样开关。打开之后后台每 5 秒采一次，页面上就有数字；它本身
+    #: 不产生任何提醒。
     monitor_enabled: bool = False
+
+    #: 告警开关。和采样分开：监控打开不代表要告警，告警则必须先有监控
+    #: 的数据。内置阈值和用户自己写的规则都属于告警这一侧。
+    alerts_enabled: bool = False
     monitor_cpu_percent: float = 85.0
     monitor_ram_percent: float = 90.0
     monitor_disk_percent: float = 90.0
@@ -123,6 +128,7 @@ class Config:
             "display_keep_awake": self.display_keep_awake,
             "sleep_until": self.sleep_until,
             "monitor_enabled": self.monitor_enabled,
+            "alerts_enabled": self.alerts_enabled,
             "monitor_cpu_percent": self.monitor_cpu_percent,
             "monitor_ram_percent": self.monitor_ram_percent,
             "monitor_disk_percent": self.monitor_disk_percent,
@@ -161,6 +167,7 @@ class Config:
             display_keep_awake=bool(raw.get("display_keep_awake", False)),
             sleep_until=max(0.0, float(_number(raw, "sleep_until", 0.0))),
             monitor_enabled=bool(raw.get("monitor_enabled", False)),
+            alerts_enabled=bool(raw.get("alerts_enabled", False)),
             monitor_cpu_percent=max(0.0, float(_number(raw, "monitor_cpu_percent", 85.0))),
             monitor_ram_percent=max(0.0, float(_number(raw, "monitor_ram_percent", 90.0))),
             monitor_disk_percent=max(0.0, float(_number(raw, "monitor_disk_percent", 90.0))),
