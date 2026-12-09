@@ -346,6 +346,19 @@ WMI 那一路（电池、ACPI 热区）保留 PowerShell，因为 COM 手写太�
 测试就红，报错带上 `文件:行号`。白名单只有两处：`core/proc.py` 自己（它就是转接层）、
 `ui/pages/maintenance.py`（只在非 Windows 上用 `xdg-open`）。
 
+### `winsleep power` 是这一栏的自证
+
+界面上的功耗是后台算出来的，用户看不到它读的是什么。加一个命令：
+
+```
+deepSleepForWindows.exe power          # 一句话：现在多少瓦，读的是哪几处
+deepSleepForWindows.exe power --json   # 原始读数，排障用
+```
+
+它走的是同一个 `monitor.sample()`，所以命令里读到什么，页面上就是什么。以后有人
+问「为什么功耗是空的」，让他跑这一条，答案就在输出里。
+
+
 ## 0.6.3 · 功耗、温度，以及把监控和告警拆开
 
 ### 功耗只有一个来源

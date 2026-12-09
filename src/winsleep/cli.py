@@ -366,6 +366,50 @@ def _cmd_status(_args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_power(_args: argparse.Namespace) -> int:
+    """这一台机器现在能读到什么功耗。
+
+    用来回答「为什么功耗那一栏是空的」：整机能读到什么、部件能读到什么、
+    读不到的原因是什么，都在这里。--json 给出原始读数。
+    """
+    from .core import monitor  # noqa: PLC0415 - only this command needs it
+    from .ui.power_text import power_lines  # noqa: PLC0415
+
+    reading = monitor.sample(include_gpu=True, include_power=True)
+    if getattr(_args, "json", False):
+        print(
+            json.dumps(
+                {
+                    key: reading.get(key)
+                    for key in (
+                        "power_watts",
+                        "power_source",
+                        "power_parts",
+                        "power_known_total",
+                        "gpu_power_limit",
+                        "power_note",
+                        "temperatures",
+                    )
+                },
+                indent=2,
+                ensure_ascii=False,
+            )
+        )
+        return 0
+
+    headline, detail = power_lines(reading)
+    print(f"功耗：{headline}")
+    print(detail)
+    limit = reading.get("gpu_power_limit")
+    if isinstance(limit, int | float) and limit > 0:
+        print(f"显卡功耗上限：{limit:g} W")
+    temperatures = reading.get("temperatures") or {}
+    if temperatures:
+        rows = "、".join(f"{name} {value:g} °C" for name, value in temperatures.items())
+        print(f"温度：{rows}")
+    return 0
+
+
 def _cmd_plans(_args: argparse.Namespace) -> int:
     active = winpower.active_plan()
     active_guid = active[1] if active else ""
@@ -836,6 +880,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub.add_parser("status", help="print the current state").set_defaults(func=_cmd_status)
     sub.add_parser("plans", help="list the power plans").set_defaults(func=_cmd_plans)
+    power_parser = sub.add_parser("power", help="what this machine reports for power")
+    power_parser.add_argument("--json", action="store_true", help="print the raw reading")
+    power_parser.set_defaults(func=_cmd_power)
 
     switch = sub.add_parser("switch", help="switch the power plan")
     switch.add_argument("plan", help="the plan name or GUID")

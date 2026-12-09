@@ -2,6 +2,14 @@
 
 `release-notes.md` 只放当前这一版，会被 CI 整份当发布说明。历史版本记在这里。
 
+## DeepSleep For Windows v0.6.5 - Beta
+
+新增 `power` 命令。
+
+### 本次更新中做出了下列优化：
+
+- `power` 命令打印当前功耗和它在读哪些地方，`--json` 给原始读数
+
 ## DeepSleep For Windows v0.6.4 - Beta
 
 台式机也能看到功耗。
