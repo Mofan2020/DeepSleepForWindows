@@ -36,6 +36,19 @@ READING = {
 }
 
 
+def blank_reading() -> dict:
+    """``sample()`` 给出的那份结构，功耗那几格都空着。"""
+    return {
+        "temperatures": {},
+        "power_watts": None,
+        "power_online": None,
+        "power_source": "",
+        "power_note": "",
+        "power_parts": {},
+        "power_known_total": None,
+    }
+
+
 class FakeMonitor:
     """A stand-in that counts how often it was asked to sample."""
 
@@ -129,7 +142,7 @@ class TestThePowerReading:
                 "note": "",
             },
         )
-        reading: dict = {"temperatures": {}, "power_watts": None, "power_online": None, "power_note": ""}
+        reading = blank_reading()
 
         monitor_mod._read_power(reading)  # noqa: SLF001
 
@@ -146,7 +159,7 @@ class TestThePowerReading:
                 "note": "这台机器没有电池，Windows 不提供整机功耗",
             },
         )
-        reading: dict = {"temperatures": {}, "power_watts": None, "power_online": None, "power_note": ""}
+        reading = blank_reading()
 
         monitor_mod._read_power(reading)  # noqa: SLF001
 
@@ -165,7 +178,7 @@ class TestThePowerReading:
                 "note": "",
             },
         )
-        reading: dict = {"temperatures": {}, "power_watts": None, "power_online": None, "power_note": ""}
+        reading = blank_reading()
 
         monitor_mod._read_power(reading)  # noqa: SLF001
 
@@ -182,11 +195,176 @@ class TestThePowerReading:
                 "note": "",
             },
         )
-        reading: dict = {"temperatures": {}, "power_watts": None, "power_online": None, "power_note": ""}
+        reading = blank_reading()
 
         monitor_mod._read_power(reading)  # noqa: SLF001
 
         assert reading["temperatures"] == {}
+
+
+class TestThePartsOfThePower:
+    """台式机没有电池，但 CPU 封装、内存、显卡各自报得出瓦数。"""
+
+    def _fake_sources(self, monkeypatch, parts: dict, watts: float | None = 17.7) -> None:
+        monkeypatch.setattr(
+            monitor_mod,
+            "wmi_readings",
+            lambda force=False: {"battery": {}, "thermal": [], "note": "这台机器没有电池"},
+        )
+        from winsleep.core import gpu as gpu_mod
+        from winsleep.core import pdh as pdh_mod
+
+        monkeypatch.setattr(
+            pdh_mod,
+            "read_power",
+            lambda: {"parts": parts, "meter_total": None, "source": "Energy Meter", "note": ""},
+        )
+        monkeypatch.setattr(
+            gpu_mod,
+            "gpu_power",
+            lambda: {"watts": watts, "limit": 170.0} if watts is not None else None,
+        )
+
+    def test_the_card_is_added_to_the_parts(self, monkeypatch) -> None:
+        self._fake_sources(monkeypatch, {"cpu_pkg": 11.1, "dram": 0.6})
+        reading = blank_reading()
+
+        monitor_mod._read_power(reading)  # noqa: SLF001
+
+        assert reading["power_parts"]["gpu"] == 17.7
+        assert reading["power_parts"]["cpu_pkg"] == 11.1
+        # cpu_cores 是 cpu_pkg 的一部分，不能重复算进合计。
+        assert reading["power_known_total"] == 29.4
+
+    def test_the_known_total_does_not_count_the_cores_twice(self, monkeypatch) -> None:
+        self._fake_sources(monkeypatch, {"cpu_pkg": 11.1, "cpu_cores": 4.8, "dram": 0.6}, watts=None)
+        reading = blank_reading()
+
+        monitor_mod._read_power(reading)  # noqa: SLF001
+
+        assert reading["power_known_total"] == 11.7
+
+    def test_the_cores_are_used_when_no_package_figure_is_given(self, monkeypatch) -> None:
+        self._fake_sources(monkeypatch, {"cpu_cores": 4.8, "dram": 0.6}, watts=None)
+        reading = blank_reading()
+
+        monitor_mod._read_power(reading)  # noqa: SLF001
+
+        assert reading["power_known_total"] == 5.4
+
+    def test_parts_without_a_battery_are_not_called_the_whole_machine(self, monkeypatch) -> None:
+        self._fake_sources(monkeypatch, {"cpu_pkg": 11.1})
+        reading = blank_reading()
+
+        monitor_mod._read_power(reading)  # noqa: SLF001
+
+        assert reading["power_watts"] is None
+        assert "没有电池" in reading["power_note"]
+        assert "整机" in reading["power_note"]
+
+    def test_a_power_meter_reading_is_the_whole_machine(self, monkeypatch) -> None:
+        """有 EMI 的机器上 Power Meter 报的就是整机，比部件合计更该信。"""
+        monkeypatch.setattr(
+            monitor_mod,
+            "wmi_readings",
+            lambda force=False: {"battery": {}, "thermal": [], "note": ""},
+        )
+        from winsleep.core import gpu as gpu_mod
+        from winsleep.core import pdh as pdh_mod
+
+        monkeypatch.setattr(
+            pdh_mod,
+            "read_power",
+            lambda: {"parts": {"cpu_pkg": 9.0}, "meter_total": 34.2, "source": "Power Meter", "note": ""},
+        )
+        monkeypatch.setattr(gpu_mod, "gpu_power", lambda: None)
+        reading = blank_reading()
+
+        monitor_mod._read_power(reading)  # noqa: SLF001
+
+        assert reading["power_watts"] == 34.2
+        assert reading["power_source"] == "Power Meter"
+
+    def test_the_battery_wins_over_the_parts(self, monkeypatch) -> None:
+        """笔记本放电时电池报的就是整机，不用把部件加起来。"""
+        monkeypatch.setattr(
+            monitor_mod,
+            "wmi_readings",
+            lambda force=False: {
+                "battery": {"PowerOnline": False, "DischargeRate": 9000},
+                "thermal": [],
+                "note": "",
+            },
+        )
+        from winsleep.core import gpu as gpu_mod
+        from winsleep.core import pdh as pdh_mod
+
+        monkeypatch.setattr(
+            pdh_mod,
+            "read_power",
+            lambda: {"parts": {"cpu_pkg": 3.0}, "meter_total": None, "source": "Energy Meter", "note": ""},
+        )
+        monkeypatch.setattr(gpu_mod, "gpu_power", lambda: None)
+        reading = blank_reading()
+
+        monitor_mod._read_power(reading)  # noqa: SLF001
+
+        assert reading["power_watts"] == 9.0
+        assert reading["power_source"] == "电池"
+
+
+class TestThePowerSentence:
+    def test_the_parts_are_listed_with_their_names(self) -> None:
+        from winsleep.ui.power_text import power_lines
+
+        headline, detail = power_lines(
+            {
+                "power_watts": None,
+                "power_parts": {"cpu_pkg": 11.1, "dram": 0.6, "gpu": 17.7},
+                "power_known_total": 29.4,
+                "power_note": "没有电池，读不到整机功耗",
+                "power_source": "",
+            }
+        )
+
+        assert headline == "29.4 W"
+        assert "CPU 封装 11.1 W" in detail
+        assert "内存 0.6 W" in detail
+        assert "显卡 17.7 W" in detail
+        # 部件合计不是整机，这句话必须留着。
+        assert "不算在内" in detail
+
+    def test_nothing_readable_says_so(self) -> None:
+        from winsleep.ui.power_text import power_lines
+
+        headline, detail = power_lines(
+            {
+                "power_watts": None,
+                "power_parts": {},
+                "power_known_total": None,
+                "power_note": "这台机器没有能报功耗的地方",
+                "power_source": "",
+            }
+        )
+
+        assert headline == "读不到"
+        assert "没有能报功耗的地方" in detail
+
+    def test_a_whole_machine_number_leads(self) -> None:
+        from winsleep.ui.power_text import power_lines
+
+        headline, detail = power_lines(
+            {
+                "power_watts": 12.3,
+                "power_parts": {"cpu_pkg": 3.0, "gpu": 5.0},
+                "power_known_total": 8.0,
+                "power_note": "",
+                "power_source": "电池",
+            }
+        )
+
+        assert headline == "12.3 W"
+        assert "电池" in detail
 
 
 class TestTheTwoSwitches:

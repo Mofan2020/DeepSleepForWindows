@@ -53,12 +53,14 @@ from __future__ import annotations
 
 import logging
 import sys
+import time
 from typing import Any
 
 __all__ = [
     "GPUState",
     "gpu_load",
     "gpu_load_smi",
+    "gpu_power",
     "gpu_state",
     "gpu_temperature",
     "is_nvidia_present",
@@ -482,6 +484,80 @@ def gpu_temperature() -> int | None:
         if 0 <= value <= 150:
             return value
     return None
+
+
+_POWER_CACHE: dict[str, Any] = {"at": 0.0, "value": None}
+_POWER_CACHE_SECONDS = 15.0
+
+
+def gpu_power() -> dict[str, Any] | None:
+    """How many watts the card draws, and what it is allowed to draw.
+
+    Read from ``nvidia-smi``, which the driver installs.  A machine
+    without it, or without a card of that make, gets ``None``.
+
+    The answer is cached for 15 seconds: the sampler samples every 5
+    seconds and starting a process each time costs more than the number
+    is worth - the power of a card does not move that fast either.
+    """
+    now = time.monotonic()
+    if now - float(_POWER_CACHE.get("at") or 0.0) < _POWER_CACHE_SECONDS:
+        return _POWER_CACHE.get("value")
+
+    value = _power_from_nvidia_smi()
+    _POWER_CACHE.update({"at": now, "value": value})
+    return value
+
+
+def _power_from_nvidia_smi() -> dict[str, Any] | None:
+    if sys.platform != "win32":
+        return None
+    try:
+        import subprocess
+
+        result = subprocess.run(
+            [
+                "nvidia-smi",
+                "--query-gpu=power.draw,power.limit",
+                "--format=csv,noheader,nounits",
+            ],
+            capture_output=True,
+            timeout=5,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except Exception as exc:  # noqa: BLE001 - the tool may not be there
+        log.debug("nvidia-smi could not be run: %s", exc)
+        return None
+    if result.returncode != 0:
+        return None
+
+    watts = None
+    limit = None
+    for line in (result.stdout or "").splitlines():
+        fields = [part.strip() for part in line.split(",")]
+        if len(fields) < 2:
+            continue
+        try:
+            candidate = float(fields[0])
+        except ValueError:
+            continue
+        # 0 W 是驱动还没采到数，或者卡在睡眠；当没有。
+        if 0 < candidate < 2000:
+            watts = round(candidate, 1)
+        try:
+            candidate_limit = float(fields[1])
+        except ValueError:
+            candidate_limit = 0.0
+        if 0 < candidate_limit < 2000:
+            limit = round(candidate_limit, 1)
+        if watts is not None:
+            break
+    if watts is None:
+        return None
+    return {"watts": watts, "limit": limit}
 
 
 def _load_from_counters() -> int:

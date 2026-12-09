@@ -7,6 +7,7 @@ from tkinter import messagebox
 from typing import Any
 
 from .. import kit
+from ..power_text import power_lines
 from ..theme import COLORS, SPACE
 from .base import Page
 
@@ -120,14 +121,9 @@ class MonitorPage(Page):
         history = self.intent.get("monitor_history") or []
         self.spark.set_points(history)
 
-        watts = monitor.get("power_watts")
-        note = str(monitor.get("power_note") or "")
-        if isinstance(watts, int | float) and watts > 0:
-            self.power_text.configure(text=f"{watts:g} W")
-            self.power_note.configure(text=note or "电池放电速率换算")
-        else:
-            self.power_text.configure(text="读不到")
-            self.power_note.configure(text=note)
+        headline, detail = power_lines(monitor)
+        self.power_text.configure(text=headline)
+        self.power_note.configure(text=detail)
 
         total = monitor.get("ram_total_gb")
         count = monitor.get("process_count")
@@ -416,17 +412,13 @@ class ThermalPage(Page):
 
     def refresh(self, state: dict[str, Any]) -> None:
         monitor = self.intent.get("monitor") or {}
-        watts = monitor.get("power_watts")
-        if isinstance(watts, int | float) and watts > 0:
-            self.power_text.configure(text=f"{watts:g} W")
+        if not monitor:
+            self.power_text.configure(text="—")
+            self.power_note.configure(text="打开「系统监控」之后这里才有数字。")
         else:
-            self.power_text.configure(text="读不到")
-        self.power_note.configure(
-            text=str(
-                monitor.get("power_note")
-                or "打开「系统监控」之后这里才有数字。"
-            )
-        )
+            headline, detail = power_lines(monitor)
+            self.power_text.configure(text=headline)
+            self.power_note.configure(text=detail)
 
         for child in self.sensors.winfo_children():
             child.destroy()

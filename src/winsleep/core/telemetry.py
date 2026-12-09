@@ -16,6 +16,8 @@ from ctypes import wintypes
 from pathlib import Path
 from typing import Any
 
+from . import proc
+
 __all__ = [
     "disable_telemetry",
     "enable_telemetry",
@@ -224,7 +226,7 @@ def _run_reg_add(key: str, name: str, type_: str, value: str) -> tuple[bool, str
             "/d", str(value),
             "/f"
         ]
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+        result = proc.run(cmd, timeout=10)
         if result.returncode == 0:
             return True, "ok"
         return False, result.stderr.strip()
@@ -237,7 +239,7 @@ def _run_reg_add(key: str, name: str, type_: str, value: str) -> tuple[bool, str
 def _run_reg_delete(key: str, name: str) -> tuple[bool, str]:
     try:
         cmd = ["reg", "delete", key, "/v", name, "/f"]
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+        result = proc.run(cmd, timeout=10)
         if result.returncode == 0:
             return True, "ok"
         return False, result.stderr.strip()
@@ -259,7 +261,7 @@ def _service_action(action: str, name: str) -> tuple[bool, str]:
             cmd = ["sc", "start", name]
         else:
             return False, f"unknown action: {action}"
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+        result = proc.run(cmd, timeout=15)
         if result.returncode == 0:
             return True, "ok"
         return False, result.stderr.strip()
@@ -315,7 +317,7 @@ def _task_action(action: str, tasks: list[str]) -> tuple[bool, str]:
                 cmd = ["schtasks", "/change", "/tn", task, "/enable"]
             else:
                 continue
-            result = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+            result = proc.run(cmd, timeout=10)
             if result.returncode == 0:
                 success += 1
         return True, f"{action}d {success}/{len(tasks)} tasks"

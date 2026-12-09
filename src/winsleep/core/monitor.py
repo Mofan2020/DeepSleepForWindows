@@ -151,11 +151,16 @@ def sample(include_gpu: bool = True, include_power: bool = True) -> dict[str, An
         "cpu_count": os.cpu_count() or 0,
         "ram_total_gb": None,
         "process_count": None,
-        #: 整机功耗只从电池的放电速率来。台式机没有电池，Windows 也没有
-        #: 别的官方接口能报整机瓦数，所以读不到就说读不到。
+        #: 整机功耗：笔记本要么读电池的放电速率，要么读 Power Meter。
+        #: 台式机两样通常都没有，那就只能报能读到的部件。
         "power_watts": None,
         "power_online": None,
+        "power_source": "",
         "power_note": "",
+        #: 各部件自己报的功耗，键是 cpu_pkg / cpu_cores / dram / igpu / gpu。
+        "power_parts": {},
+        #: 部件加起来是多少。不是整机：主板、硬盘、风扇这些没人报。
+        "power_known_total": None,
     }
     if psutil is None:
         return reading
@@ -210,10 +215,10 @@ def sample(include_gpu: bool = True, include_power: bool = True) -> dict[str, An
 
 
 def _read_power(reading: dict[str, Any]) -> None:
-    """电池的放电速率换算成瓦，顺便把主板热区并进温度表。"""
+    """把能读到的功耗都收进来，外加主板热区。"""
     data = wmi_readings()
     battery = data.get("battery") or {}
-    reading["power_note"] = str(data.get("note") or "")
+    wmi_note = str(data.get("note") or "")
 
     for zone in data.get("thermal") or []:
         tenths = zone.get("CurrentTemperature")
@@ -228,8 +233,7 @@ def _read_power(reading: dict[str, Any]) -> None:
         label = f"ACPI 热区 {tail}" if tail else "ACPI 热区"
         reading["temperatures"][label] = celsius
 
-    if not battery:
-        return
+    parts_note = _read_power_parts(reading)
 
     online = battery.get("PowerOnline")
     if isinstance(online, bool):
@@ -240,10 +244,73 @@ def _read_power(reading: dict[str, Any]) -> None:
     rate = battery.get("DischargeRate")
     if isinstance(rate, int | float) and rate > 0:
         reading["power_watts"] = round(float(rate) / 1000.0, 1)
+        reading["power_source"] = "电池"
+        note = ""
+    elif reading["power_watts"] is not None:
+        note = ""
+    elif reading["power_parts"] and not battery:
+        # 台式机：没有电池，但部件功耗读得到。这不是整机，别写成整机。
+        note = "没有电池，读不到整机功耗；下面是能读到的部件"
+    elif reading["power_parts"] and reading["power_online"] is True:
+        note = "接着电源，Windows 不报整机消耗；下面是能读到的部件"
     elif reading["power_online"] is True:
-        reading["power_note"] = "接着电源，Windows 不报消耗功率"
+        note = "接着电源，Windows 不报消耗功率"
+    elif battery:
+        note = "电池在放电，但驱动没有给出放电速率"
     else:
-        reading["power_note"] = "电池在放电，但驱动没有给出放电速率"
+        # 两样都没有：把最接近原因的那句话留下（没有电池／没有计数器）。
+        note = wmi_note or parts_note
+    reading["power_note"] = note
+
+
+#: 加总的时候要算哪些键。cpu_cores 是 cpu_pkg 的一部分，两样都有时不能重复算。
+_TOTAL_KEYS = ("cpu_pkg", "dram", "igpu", "gpu")
+_TOTAL_FALLBACK_KEYS = ("cpu_cores", "dram", "igpu", "gpu")
+
+
+def _read_power_parts(reading: dict[str, Any]) -> str:
+    """各部件自己报的功耗，加上 Power Meter 的整机读数。
+
+    返回读不到部件时该说的话（没有计数器之类），由调用方决定要不要用。
+    """
+    parts: dict[str, float] = {}
+
+    try:
+        from . import pdh  # noqa: PLC0415 - only Windows has these counters
+
+        answer = pdh.read_power()
+    except Exception as exc:  # noqa: BLE001 - a counter can fail on its own
+        log.debug("the power counters could not be read: %s", exc)
+        answer = {"parts": {}, "meter_total": None, "note": ""}
+
+    raw_parts = answer.get("parts") or {}
+    if isinstance(raw_parts, dict):
+        parts.update({key: float(value) for key, value in raw_parts.items() if value})
+
+    meter_total = answer.get("meter_total")
+    if isinstance(meter_total, int | float) and meter_total > 0:
+        reading["power_watts"] = round(float(meter_total), 1)
+        reading["power_source"] = "Power Meter"
+
+    # 显卡的功耗不在这两个计数器里，要问驱动。
+    try:
+        from . import gpu  # noqa: PLC0415 - only needed when there is a card
+
+        card = gpu.gpu_power()
+    except Exception as exc:  # noqa: BLE001
+        log.debug("the GPU power could not be read: %s", exc)
+        card = None
+    if isinstance(card, dict) and isinstance(card.get("watts"), int | float):
+        parts["gpu"] = float(card["watts"])
+        reading["gpu_power_limit"] = card.get("limit")
+
+    if parts:
+        keys = _TOTAL_KEYS if "cpu_pkg" in parts else _TOTAL_FALLBACK_KEYS
+        total = sum(parts.get(key, 0.0) for key in keys)
+        reading["power_known_total"] = round(total, 1)
+
+    reading["power_parts"] = parts
+    return str(answer.get("note") or "")
 
 
 def _read_gpu(reading: dict[str, Any]) -> None:
